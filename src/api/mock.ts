@@ -1,0 +1,985 @@
+import type {
+  AppCapabilities,
+  AppGroup,
+  AppSettings,
+  AppStateSnapshot,
+  ChannelRuntimeStatus,
+  DiscoveryMode,
+  DiscoveryProbeResult,
+  DiscoveryStatus,
+  ExternalPortConfig,
+  ManualProxyConflict,
+  MihomoRuntimeStatus,
+  PacEvalResult,
+  PersistedState,
+  ProxyMode,
+  RuleAction,
+  RuleType,
+  StrategyChannel,
+  SubscriptionSummaryWithRaw,
+  UnifiedNodeInfo,
+} from "../types/ipc";
+
+function resolveMockEmbeddedCore(): boolean {
+  if (typeof window === "undefined") return false;
+  const params = new URLSearchParams(window.location.search);
+  const modeParam = params.get("edition");
+  if (modeParam === "meiroute") return true;
+  if (modeParam === "mei-pac") return false;
+  return false;
+}
+
+const HAS_EMBEDDED_CORE = resolveMockEmbeddedCore();
+
+let mockCounter = 100;
+const nextId = (prefix: string) => `${prefix}-${++mockCounter}`;
+
+let mockPacRevision = 3;
+let mockSysProxyActive = true;
+let mockDiscoveryStartedAt: number | null = null;
+
+let mockState: PersistedState = {
+  schema_version: 1,
+  proxy_mode: "whitelist",
+  settings: {
+    pac_port: 17888,
+    pac_listen_policy: { type: "loopback_only" },
+    main_proxy_port: 17890,
+    main_proxy_listen_policy: { type: "loopback_only" },
+    autostart: false,
+    silent_start: false,
+    theme: "system",
+    log_level: "info",
+    auto_check_update: true,
+    discovery_timeout_secs: 180,
+  },
+  preset_overlay: { groups: {} },
+  custom_groups: [
+    {
+      id: "custom-dev",
+      name: "本地开发常用",
+      category: "开发工具",
+      enabled: true,
+      is_preset: false,
+      target_id: HAS_EMBEDDED_CORE ? "ch-main-fast" : "ext-default",
+      rules: [
+        {
+          id: "r-dev-1",
+          rule_type: "domain_suffix",
+          pattern: "npmjs.org",
+          action: "proxy",
+          enabled: true,
+          source: "manual",
+          note: "包镜像加速",
+        },
+        {
+          id: "r-dev-2",
+          rule_type: "domain_exact",
+          pattern: "registry.npmmirror.com",
+          action: "direct",
+          enabled: true,
+          source: "manual",
+          note: "国内镜像例外直连",
+        },
+      ],
+    },
+  ],
+  external_ports: [
+    {
+      id: "ext-default",
+      name: "主外部代理",
+      host: "127.0.0.1",
+      port: 7890,
+      protocol: "http",
+      is_default: true,
+      enabled: true,
+    },
+    {
+      id: "ext-socks",
+      name: "备用 SOCKS5",
+      host: "127.0.0.1",
+      port: 1080,
+      protocol: "socks5",
+      is_default: false,
+      enabled: true,
+    },
+  ],
+  strategy_channels: [
+    {
+      id: "ch-main-fast",
+      name: "极速浏览",
+      enabled: true,
+      channel_kind: { type: "main_port" },
+      strategy: { type: "fastest", tolerance_ms: 45, interval_secs: 300 },
+      subscription_ids: ["sub-alpha", "sub-beta"],
+      keyword_filter: "HK|SG|JP",
+    },
+    {
+      id: "ch-main-ai",
+      name: "AI 固定节点",
+      enabled: true,
+      channel_kind: { type: "main_port" },
+      strategy: {
+        type: "fixed",
+        node_ref: { subscription_id: "sub-alpha", node_name: "US-LosAngeles-01" },
+        block_on_missing: true,
+        fallback_node: null,
+      },
+      subscription_ids: ["sub-alpha"],
+      keyword_filter: null,
+    },
+    {
+      id: "ch-main-quota",
+      name: "大流量下载",
+      enabled: true,
+      channel_kind: { type: "main_port" },
+      strategy: { type: "quota_first", min_remaining_gb: 20 },
+      subscription_ids: [],
+      keyword_filter: null,
+    },
+    {
+      id: "ch-main-media",
+      name: "流媒体专线",
+      enabled: true,
+      channel_kind: { type: "main_port" },
+      strategy: { type: "fastest", tolerance_ms: 60, interval_secs: 600 },
+      subscription_ids: ["sub-gamma"],
+      keyword_filter: "SG|TW",
+    },
+    {
+      id: "ch-stand-browser",
+      name: "浏览器独立端口",
+      enabled: true,
+      channel_kind: {
+        type: "standalone_port",
+        port: 17891,
+        listen_policy: { type: "loopback_only" },
+      },
+      strategy: { type: "fastest", tolerance_ms: 50, interval_secs: 300 },
+      subscription_ids: ["sub-alpha"],
+      keyword_filter: "JP",
+    },
+    {
+      id: "ch-stand-lan",
+      name: "终端与局域网直通",
+      enabled: true,
+      channel_kind: {
+        type: "standalone_port",
+        port: 17892,
+        listen_policy: { type: "lan_all" },
+      },
+      strategy: { type: "quota_first", min_remaining_gb: 15 },
+      subscription_ids: ["sub-beta", "sub-delta"],
+      keyword_filter: null,
+    },
+  ],
+};
+
+let mockPresetGroups: AppGroup[] = [
+  {
+    id: "preset-github",
+    name: "GitHub 与代码托管",
+    category: "开发工具",
+    enabled: true,
+    is_preset: true,
+    target_id: HAS_EMBEDDED_CORE ? "ch-main-fast" : "ext-default",
+    rules: [
+      {
+        id: "pg-1",
+        rule_type: "domain_suffix",
+        pattern: "github.com",
+        action: "proxy",
+        enabled: true,
+        source: "preset",
+      },
+      {
+        id: "pg-2",
+        rule_type: "domain_suffix",
+        pattern: "githubusercontent.com",
+        action: "proxy",
+        enabled: true,
+        source: "preset",
+      },
+      {
+        id: "pg-3",
+        rule_type: "domain_suffix",
+        pattern: "githubassets.com",
+        action: "proxy",
+        enabled: true,
+        source: "preset",
+      },
+    ],
+  },
+  {
+    id: "preset-ai",
+    name: "AI 助手与模型服务",
+    category: "AI 工具",
+    enabled: true,
+    is_preset: true,
+    target_id: HAS_EMBEDDED_CORE ? "ch-main-ai" : "ext-default",
+    rules: [
+      {
+        id: "pa-1",
+        rule_type: "domain_suffix",
+        pattern: "openai.com",
+        action: "proxy",
+        enabled: true,
+        source: "preset",
+      },
+      {
+        id: "pa-2",
+        rule_type: "domain_suffix",
+        pattern: "anthropic.com",
+        action: "proxy",
+        enabled: true,
+        source: "preset",
+      },
+      {
+        id: "pa-3",
+        rule_type: "domain_suffix",
+        pattern: "claude.ai",
+        action: "proxy",
+        enabled: true,
+        source: "preset",
+      },
+    ],
+  },
+  {
+    id: "preset-google",
+    name: "Google 服务",
+    category: "搜索与文档",
+    enabled: true,
+    is_preset: true,
+    target_id: HAS_EMBEDDED_CORE ? "ch-main-fast" : "ext-default",
+    rules: [
+      {
+        id: "pgo-1",
+        rule_type: "domain_suffix",
+        pattern: "google.com",
+        action: "proxy",
+        enabled: true,
+        source: "preset",
+      },
+      {
+        id: "pgo-2",
+        rule_type: "domain_suffix",
+        pattern: "googleapis.com",
+        action: "proxy",
+        enabled: true,
+        source: "preset",
+      },
+    ],
+  },
+];
+
+let mockDiscovery: DiscoveryStatus = {
+  active: false,
+  mode: "incremental",
+  started_at_ms: null,
+  timeout_secs: 180,
+  remaining_secs: 0,
+  observer_port: null,
+  captured_count: 0,
+};
+
+let mockSubscriptions: SubscriptionSummaryWithRaw[] = [
+  {
+    id: "sub-alpha",
+    name: "Alpha Cloud 专线",
+    url: "https://sub.alpha.example/clash.yaml",
+    enabled: true,
+    node_count: 24,
+    provider_count: 1,
+    userinfo: {
+      upload: 12 * 1024 ** 3,
+      download: 68 * 1024 ** 3,
+      total: 200 * 1024 ** 3,
+      expire: Math.floor(Date.now() / 1000) + 86400 * 24,
+    },
+    manual_quota_gb: null,
+    remaining_gb: 120.0,
+    last_updated: Math.floor(Date.now() / 1000) - 900,
+  },
+  {
+    id: "sub-beta",
+    name: "Beta Transit 节点",
+    url: "https://sub.beta.example/profile.yaml",
+    enabled: true,
+    node_count: 18,
+    provider_count: 0,
+    userinfo: {
+      upload: 35 * 1024 ** 3,
+      download: 112 * 1024 ** 3,
+      total: 200 * 1024 ** 3,
+      expire: Math.floor(Date.now() / 1000) + 86400 * 11,
+    },
+    manual_quota_gb: null,
+    remaining_gb: 53.0,
+    last_updated: Math.floor(Date.now() / 1000) - 3600,
+  },
+  {
+    id: "sub-gamma",
+    name: "Gamma Stream",
+    url: null,
+    enabled: true,
+    node_count: 10,
+    provider_count: 0,
+    userinfo: null,
+    manual_quota_gb: 85,
+    remaining_gb: 85,
+    last_updated: Math.floor(Date.now() / 1000) - 7200,
+  },
+  {
+    id: "sub-delta",
+    name: "Delta Backup",
+    url: "https://sub.delta.example/sub.yaml",
+    enabled: true,
+    node_count: 12,
+    provider_count: 0,
+    userinfo: {
+      upload: 4 * 1024 ** 3,
+      download: 14 * 1024 ** 3,
+      total: 100 * 1024 ** 3,
+      expire: Math.floor(Date.now() / 1000) + 86400 * 42,
+    },
+    manual_quota_gb: null,
+    remaining_gb: 82.0,
+    last_updated: Math.floor(Date.now() / 1000) - 1800,
+  },
+];
+
+let mockNodes: UnifiedNodeInfo[] = [
+  {
+    namespaced_name: "sub-alpha::HK-IEPL-01",
+    subscription_id: "sub-alpha",
+    subscription_name: "Alpha Cloud 专线",
+    original_name: "HK-IEPL-01",
+    node_type: "trojan",
+    delay_ms: 42,
+  },
+  {
+    namespaced_name: "sub-alpha::JP-Tokyo-02",
+    subscription_id: "sub-alpha",
+    subscription_name: "Alpha Cloud 专线",
+    original_name: "JP-Tokyo-02",
+    node_type: "vless",
+    delay_ms: 78,
+  },
+  {
+    namespaced_name: "sub-alpha::US-LosAngeles-01",
+    subscription_id: "sub-alpha",
+    subscription_name: "Alpha Cloud 专线",
+    original_name: "US-LosAngeles-01",
+    node_type: "trojan",
+    delay_ms: 146,
+  },
+  {
+    namespaced_name: "sub-beta::SG-Direct-01",
+    subscription_id: "sub-beta",
+    subscription_name: "Beta Transit 节点",
+    original_name: "SG-Direct-01",
+    node_type: "ss",
+    delay_ms: 68,
+  },
+  {
+    namespaced_name: "sub-gamma::TW-Media-01",
+    subscription_id: "sub-gamma",
+    subscription_name: "Gamma Stream",
+    original_name: "TW-Media-01",
+    node_type: "vmess",
+    delay_ms: 95,
+  },
+  {
+    namespaced_name: "sub-delta::DE-Frankfurt-01",
+    subscription_id: "sub-delta",
+    subscription_name: "Delta Backup",
+    original_name: "DE-Frankfurt-01",
+    node_type: "hysteria2",
+    delay_ms: 214,
+  },
+];
+
+let mockChannelStatuses: Record<string, ChannelRuntimeStatus> = {
+  "ch-main-fast": {
+    channel_id: "ch-main-fast",
+    selected_node: "sub-alpha::HK-IEPL-01",
+    delay_ms: 42,
+    blocked_reason: null,
+    last_evaluated_unix: Math.floor(Date.now() / 1000),
+  },
+  "ch-main-ai": {
+    channel_id: "ch-main-ai",
+    selected_node: "sub-alpha::US-LosAngeles-01",
+    delay_ms: 146,
+    blocked_reason: null,
+    last_evaluated_unix: Math.floor(Date.now() / 1000),
+  },
+  "ch-main-quota": {
+    channel_id: "ch-main-quota",
+    selected_node: "sub-alpha::JP-Tokyo-02",
+    delay_ms: 78,
+    blocked_reason: null,
+    last_evaluated_unix: Math.floor(Date.now() / 1000),
+  },
+  "ch-main-media": {
+    channel_id: "ch-main-media",
+    selected_node: "sub-gamma::TW-Media-01",
+    delay_ms: 95,
+    blocked_reason: null,
+    last_evaluated_unix: Math.floor(Date.now() / 1000),
+  },
+  "ch-stand-browser": {
+    channel_id: "ch-stand-browser",
+    selected_node: "sub-alpha::JP-Tokyo-02",
+    delay_ms: 78,
+    blocked_reason: null,
+    last_evaluated_unix: Math.floor(Date.now() / 1000),
+  },
+  "ch-stand-lan": {
+    channel_id: "ch-stand-lan",
+    selected_node: "sub-delta::DE-Frankfurt-01",
+    delay_ms: 214,
+    blocked_reason: null,
+    last_evaluated_unix: Math.floor(Date.now() / 1000),
+  },
+};
+
+function allGroups(): AppGroup[] {
+  return [...mockPresetGroups, ...mockState.custom_groups];
+}
+
+function currentDiscoveryStatus(): DiscoveryStatus {
+  if (!mockDiscovery.active || !mockDiscoveryStartedAt) return mockDiscovery;
+  const elapsed = Math.floor((Date.now() - mockDiscoveryStartedAt) / 1000);
+  const remaining = Math.max(0, mockDiscovery.timeout_secs - elapsed);
+  const captured = Math.min(18, 2 + Math.floor(elapsed / 2));
+  if (remaining === 0) {
+    mockDiscovery = { ...mockDiscovery, active: false, remaining_secs: 0, captured_count: captured };
+    mockDiscoveryStartedAt = null;
+  } else {
+    mockDiscovery = { ...mockDiscovery, remaining_secs: remaining, captured_count: captured };
+  }
+  return mockDiscovery;
+}
+
+function buildSnapshot(): AppStateSnapshot {
+  const pacUrl = `http://127.0.0.1:${mockState.settings.pac_port}/proxy.pac?rev=${mockPacRevision}`;
+  return {
+    state: structuredClone(mockState),
+    groups: structuredClone(allGroups()),
+    pac_url: pacUrl,
+    pac_port: mockState.settings.pac_port,
+    pac_revision: mockPacRevision,
+    sysproxy_status: mockSysProxyActive
+      ? { kind: "active", pac_url: pacUrl }
+      : { kind: "inactive" },
+    manual_proxy_conflict: null,
+    discovery_status: currentDiscoveryStatus(),
+  };
+}
+
+function buildPacScript(): string {
+  const proxyTarget = HAS_EMBEDDED_CORE
+    ? `PROXY 127.0.0.1:${mockState.settings.main_proxy_port}`
+    : (() => {
+        const def = mockState.external_ports.find((p) => p.is_default && p.enabled) ?? mockState.external_ports[0];
+        if (!def) return "DIRECT";
+        return `${def.protocol === "socks5" ? "SOCKS5" : "PROXY"} ${def.host}:${def.port}`;
+      })();
+
+  if (mockState.proxy_mode === "direct") {
+    return `// Mei-PAC Generated Script (rev ${mockPacRevision}, mode: direct)\nfunction FindProxyForURL(url, host) {\n  return "DIRECT";\n}\n`;
+  }
+  if (mockState.proxy_mode === "global") {
+    return `// Mei-PAC Generated Script (rev ${mockPacRevision}, mode: global)\nfunction FindProxyForURL(url, host) {\n  if (isPlainHostName(host) || host === "127.0.0.1" || host === "localhost") return "DIRECT";\n  return "${proxyTarget}";\n}\n`;
+  }
+
+  const suffixes = allGroups()
+    .filter((g) => g.enabled)
+    .flatMap((g) => g.rules.filter((r) => r.enabled && r.action === "proxy"))
+    .map((r) => r.pattern);
+
+  return [
+    `// Generated PAC Script (rev ${mockPacRevision}, mode: smart-connect)`,
+    `// Whitelist-first: unmatched hosts always return DIRECT. No dnsResolve().`,
+    `var PROXY_SUFFIXES = ${JSON.stringify(suffixes, null, 2)};`,
+    ``,
+    `function FindProxyForURL(url, host) {`,
+    `  if (isPlainHostName(host) || host === "localhost" || host === "127.0.0.1") {`,
+    `    return "DIRECT";`,
+    `  }`,
+    `  var h = host.toLowerCase();`,
+    `  for (var i = 0; i < PROXY_SUFFIXES.length; i++) {`,
+    `    var s = PROXY_SUFFIXES[i].toLowerCase();`,
+    `    if (h === s || h.slice(-(s.length + 1)) === "." + s) {`,
+    `      return "${proxyTarget}";`,
+    `    }`,
+    `  }`,
+    `  return "DIRECT";`,
+    `}`,
+  ].join("\n");
+}
+
+export const mockBackend = {
+  async getAppCapabilities(): Promise<AppCapabilities> {
+    return {
+      has_embedded_core: HAS_EMBEDDED_CORE,
+      app_version: "0.1.0",
+      edition: HAS_EMBEDDED_CORE ? "meiroute" : "mei-pac",
+    };
+  },
+
+  async getState(): Promise<AppStateSnapshot> {
+    return buildSnapshot();
+  },
+
+  async setProxyMode(mode: ProxyMode): Promise<AppStateSnapshot> {
+    mockState.proxy_mode = mode;
+    mockPacRevision += 1;
+    return buildSnapshot();
+  },
+
+  async setSysproxyEnabled(enabled: boolean): Promise<AppStateSnapshot> {
+    mockSysProxyActive = enabled;
+    return buildSnapshot();
+  },
+
+  async saveAppGroup(group: AppGroup): Promise<AppStateSnapshot> {
+    if (group.is_preset) {
+      mockPresetGroups = mockPresetGroups.map((g) => (g.id === group.id ? group : g));
+    } else {
+      const exists = mockState.custom_groups.some((g) => g.id === group.id);
+      if (exists) {
+        mockState.custom_groups = mockState.custom_groups.map((g) => (g.id === group.id ? group : g));
+      } else {
+        mockState.custom_groups = [...mockState.custom_groups, { ...group, id: group.id || nextId("custom") }];
+      }
+    }
+    mockPacRevision += 1;
+    return buildSnapshot();
+  },
+
+  async deleteCustomGroup(groupId: string): Promise<AppStateSnapshot> {
+    mockState.custom_groups = mockState.custom_groups.filter((g) => g.id !== groupId);
+    mockPacRevision += 1;
+    return buildSnapshot();
+  },
+
+  async toggleGroupEnabled(groupId: string, enabled: boolean): Promise<AppStateSnapshot> {
+    mockPresetGroups = mockPresetGroups.map((g) => (g.id === groupId ? { ...g, enabled } : g));
+    mockState.custom_groups = mockState.custom_groups.map((g) => (g.id === groupId ? { ...g, enabled } : g));
+    mockPacRevision += 1;
+    return buildSnapshot();
+  },
+
+  async quickAddRule(
+    groupId: string,
+    ruleType: RuleType,
+    value: string,
+    action: RuleAction,
+    targetId: string | null,
+  ): Promise<AppStateSnapshot> {
+    const newRule = {
+      id: nextId("rule"),
+      rule_type: ruleType,
+      pattern: value.trim(),
+      action,
+      enabled: true,
+      target_id: targetId,
+      source: "manual" as const,
+      note: null,
+    };
+    const updateList = (list: AppGroup[]) =>
+      list.map((g) => (g.id === groupId ? { ...g, rules: [...g.rules, newRule] } : g));
+    mockPresetGroups = updateList(mockPresetGroups);
+    mockState.custom_groups = updateList(mockState.custom_groups);
+    mockPacRevision += 1;
+    return buildSnapshot();
+  },
+
+  async saveExternalPorts(ports: ExternalPortConfig[]): Promise<AppStateSnapshot> {
+    mockState.external_ports = ports;
+    mockPacRevision += 1;
+    return buildSnapshot();
+  },
+
+  async saveSettings(settings: AppSettings): Promise<AppStateSnapshot> {
+    mockState.settings = settings;
+    mockPacRevision += 1;
+    return buildSnapshot();
+  },
+
+  async previewPac(): Promise<string> {
+    return buildPacScript();
+  },
+
+  async evaluatePacUrl(rawUrl: string): Promise<PacEvalResult> {
+    const trimmed = rawUrl.trim();
+    const withScheme = trimmed.includes("://") ? trimmed : `https://${trimmed}`;
+    let parsed: URL;
+    try {
+      parsed = new URL(withScheme);
+    } catch {
+      throw new Error("无效的 URL 格式");
+    }
+    const isHttps = parsed.protocol === "https:";
+    const httpsPathStripped = isHttps && (parsed.pathname !== "/" || Boolean(parsed.search));
+    const normalizedUrl = isHttps ? `${parsed.protocol}//${parsed.host}/` : parsed.toString();
+    const host = parsed.hostname.toLowerCase();
+
+    if (mockState.proxy_mode === "direct") {
+      return {
+        decision: "DIRECT",
+        matched_rule: "直连暂停模式",
+        normalized_url: normalizedUrl,
+        https_path_stripped: httpsPathStripped,
+      };
+    }
+
+    const proxyTarget = HAS_EMBEDDED_CORE
+      ? `PROXY 127.0.0.1:${mockState.settings.main_proxy_port}`
+      : (() => {
+          const def = mockState.external_ports.find((p) => p.is_default && p.enabled) ?? mockState.external_ports[0];
+          return def ? `${def.protocol === "socks5" ? "SOCKS5" : "PROXY"} ${def.host}:${def.port}` : "DIRECT";
+        })();
+
+    if (mockState.proxy_mode === "global") {
+      return {
+        decision: proxyTarget,
+        matched_rule: "全局代理模式",
+        normalized_url: normalizedUrl,
+        https_path_stripped: httpsPathStripped,
+      };
+    }
+
+    for (const group of allGroups()) {
+      if (!group.enabled) continue;
+      for (const rule of group.rules) {
+        if (!rule.enabled) continue;
+        const p = rule.pattern.toLowerCase();
+        const hit =
+          rule.rule_type === "domain_exact"
+            ? host === p
+            : host === p || host.endsWith(`.${p}`);
+        if (hit) {
+          return {
+            decision: rule.action === "direct" ? "DIRECT" : proxyTarget,
+            matched_rule: `${group.name} · ${rule.pattern} (${rule.action === "direct" ? "例外直连" : "智能代理"})`,
+            normalized_url: normalizedUrl,
+            https_path_stripped: httpsPathStripped,
+          };
+        }
+      }
+    }
+
+    return {
+      decision: "DIRECT",
+      matched_rule: null,
+      normalized_url: normalizedUrl,
+      https_path_stripped: httpsPathStripped,
+    };
+  },
+
+  async exportConfigJson(): Promise<string> {
+    return JSON.stringify(mockState, null, 2);
+  },
+
+  async importConfigJson(json: string): Promise<AppStateSnapshot> {
+    const parsed = JSON.parse(json) as PersistedState;
+    if (!parsed || typeof parsed !== "object" || !parsed.settings) {
+      throw new Error("配置 JSON 结构不合法");
+    }
+    mockState = parsed;
+    mockPacRevision += 1;
+    return buildSnapshot();
+  },
+
+  async checkSysproxyConflict(): Promise<ManualProxyConflict | null> {
+    return null;
+  },
+
+  async getLogDirPath(): Promise<string> {
+    return "~/Library/Logs/MeiPAC";
+  },
+
+  async startDiscovery(mode: DiscoveryMode, timeoutSecs?: number | null): Promise<DiscoveryStatus> {
+    const secs = timeoutSecs ?? mockState.settings.discovery_timeout_secs;
+    mockDiscoveryStartedAt = Date.now();
+    mockDiscovery = {
+      active: true,
+      mode,
+      started_at_ms: mockDiscoveryStartedAt,
+      timeout_secs: secs,
+      remaining_secs: secs,
+      observer_port: 17910,
+      captured_count: 2,
+    };
+    return mockDiscovery;
+  },
+
+  async stopDiscoveryAndProbe(): Promise<DiscoveryProbeResult> {
+    const mode = mockDiscovery.mode;
+    mockDiscovery = {
+      ...mockDiscovery,
+      active: false,
+      remaining_secs: 0,
+      observer_port: null,
+    };
+    mockDiscoveryStartedAt = null;
+
+    return {
+      mode,
+      captured_count: 5,
+      suggestions: [
+        {
+          host: "api.cursor.sh",
+          port: 443,
+          process_name: "Cursor",
+          hit_count: 14,
+          direct_ok: false,
+          direct_status: "timeout",
+          direct_latency_ms: null,
+          proxy_ok: true,
+          proxy_status: "reachable",
+          proxy_latency_ms: 86,
+          recommended: true,
+          already_in_rules: false,
+        },
+        {
+          host: "repo.cursor.sh",
+          port: 443,
+          process_name: "Cursor",
+          hit_count: 6,
+          direct_ok: false,
+          direct_status: "reset",
+          direct_latency_ms: null,
+          proxy_ok: true,
+          proxy_status: "reachable",
+          proxy_latency_ms: 92,
+          recommended: true,
+          already_in_rules: false,
+        },
+        {
+          host: "static.huggingface.co",
+          port: 443,
+          process_name: "Python",
+          hit_count: 9,
+          direct_ok: false,
+          direct_status: "timeout",
+          direct_latency_ms: null,
+          proxy_ok: true,
+          proxy_status: "reachable",
+          proxy_latency_ms: 118,
+          recommended: true,
+          already_in_rules: false,
+        },
+        {
+          host: "cdn.jsdelivr.net",
+          port: 443,
+          process_name: "Chrome",
+          hit_count: 11,
+          direct_ok: true,
+          direct_status: "reachable",
+          direct_latency_ms: 34,
+          proxy_ok: true,
+          proxy_status: "reachable",
+          proxy_latency_ms: 72,
+          recommended: false,
+          already_in_rules: false,
+        },
+      ],
+      wildcard_suggestions: [
+        {
+          base_domain: "cursor.sh",
+          suggested_pattern: "cursor.sh",
+          matched_domains: ["api.cursor.sh", "repo.cursor.sh"],
+        },
+      ],
+    };
+  },
+
+  async getDiscoveryStatus(): Promise<DiscoveryStatus> {
+    return currentDiscoveryStatus();
+  },
+
+  async applyDiscoverySuggestions(
+    groupId: string,
+    newGroupName: string | null,
+    targetId: string | null,
+    domains: string[],
+    asSuffix: boolean,
+  ): Promise<AppStateSnapshot> {
+    const newRules = domains.map((d) => ({
+      id: nextId("disc"),
+      rule_type: (asSuffix ? "domain_suffix" : "domain_exact") as RuleType,
+      pattern: d.replace(/^\*\./, ""),
+      action: "proxy" as const,
+      enabled: true,
+      target_id: targetId,
+      source: "discovery" as const,
+      note: "自动探测写入",
+    }));
+
+    if (newGroupName && newGroupName.trim()) {
+      mockState.custom_groups.push({
+        id: nextId("custom"),
+        name: newGroupName.trim(),
+        category: "自动探测",
+        enabled: true,
+        is_preset: false,
+        target_id: targetId,
+        rules: newRules,
+      });
+    } else {
+      const append = (list: AppGroup[]) =>
+        list.map((g) => (g.id === groupId ? { ...g, rules: [...g.rules, ...newRules] } : g));
+      mockPresetGroups = append(mockPresetGroups);
+      mockState.custom_groups = append(mockState.custom_groups);
+    }
+
+    mockPacRevision += 1;
+    return buildSnapshot();
+  },
+
+  // MeiRoute (embedded core) mock commands
+  async listSubscriptions(): Promise<SubscriptionSummaryWithRaw[]> {
+    return structuredClone(mockSubscriptions);
+  },
+
+  async addSubscriptionUrl(name: string, url: string): Promise<SubscriptionSummaryWithRaw[]> {
+    const id = nextId("sub");
+    mockSubscriptions.push({
+      id,
+      name: name.trim(),
+      url: url.trim(),
+      enabled: true,
+      node_count: 8,
+      provider_count: 0,
+      userinfo: {
+        upload: 0,
+        download: 5 * 1024 ** 3,
+        total: 100 * 1024 ** 3,
+        expire: Math.floor(Date.now() / 1000) + 86400 * 30,
+      },
+      manual_quota_gb: null,
+      remaining_gb: 95,
+      last_updated: Math.floor(Date.now() / 1000),
+    });
+    mockNodes.push({
+      namespaced_name: `${id}::HK-Edge-01`,
+      subscription_id: id,
+      subscription_name: name.trim(),
+      original_name: "HK-Edge-01",
+      node_type: "vless",
+      delay_ms: 56,
+    });
+    return structuredClone(mockSubscriptions);
+  },
+
+  async importSubscriptionYaml(
+    name: string,
+    _yamlContent: string,
+    manualQuotaGb: number | null,
+  ): Promise<SubscriptionSummaryWithRaw[]> {
+    const id = nextId("sub");
+    mockSubscriptions.push({
+      id,
+      name: name.trim(),
+      url: null,
+      enabled: true,
+      node_count: 6,
+      provider_count: 0,
+      userinfo: null,
+      manual_quota_gb: manualQuotaGb,
+      remaining_gb: manualQuotaGb,
+      last_updated: Math.floor(Date.now() / 1000),
+    });
+    mockNodes.push({
+      namespaced_name: `${id}::SG-Local-01`,
+      subscription_id: id,
+      subscription_name: name.trim(),
+      original_name: "SG-Local-01",
+      node_type: "trojan",
+      delay_ms: 71,
+    });
+    return structuredClone(mockSubscriptions);
+  },
+
+  async refreshSubscription(subId: string): Promise<SubscriptionSummaryWithRaw[]> {
+    mockSubscriptions = mockSubscriptions.map((s) =>
+      s.id === subId ? { ...s, last_updated: Math.floor(Date.now() / 1000) } : s,
+    );
+    return structuredClone(mockSubscriptions);
+  },
+
+  async deleteSubscription(subId: string): Promise<SubscriptionSummaryWithRaw[]> {
+    mockSubscriptions = mockSubscriptions.filter((s) => s.id !== subId);
+    mockNodes = mockNodes.filter((n) => n.subscription_id !== subId);
+    return structuredClone(mockSubscriptions);
+  },
+
+  async setSubscriptionManualQuota(
+    subId: string,
+    manualQuotaGb: number | null,
+  ): Promise<SubscriptionSummaryWithRaw[]> {
+    mockSubscriptions = mockSubscriptions.map((s) =>
+      s.id === subId
+        ? {
+            ...s,
+            manual_quota_gb: manualQuotaGb,
+            remaining_gb: manualQuotaGb ?? s.remaining_gb,
+          }
+        : s,
+    );
+    return structuredClone(mockSubscriptions);
+  },
+
+  async getUnifiedNodes(): Promise<UnifiedNodeInfo[]> {
+    return structuredClone(mockNodes);
+  },
+
+  async saveStrategyChannels(channels: StrategyChannel[]): Promise<AppStateSnapshot> {
+    mockState.strategy_channels = channels;
+    for (const ch of channels) {
+      if (!mockChannelStatuses[ch.id]) {
+        mockChannelStatuses[ch.id] = {
+          channel_id: ch.id,
+          selected_node: mockNodes[0]?.namespaced_name ?? null,
+          delay_ms: mockNodes[0]?.delay_ms ?? null,
+          blocked_reason: null,
+          last_evaluated_unix: Math.floor(Date.now() / 1000),
+        };
+      }
+    }
+    mockPacRevision += 1;
+    return buildSnapshot();
+  },
+
+  async getChannelStatuses(): Promise<Record<string, ChannelRuntimeStatus>> {
+    return structuredClone(mockChannelStatuses);
+  },
+
+  async triggerStrategyEvaluation(): Promise<Record<string, ChannelRuntimeStatus>> {
+    const now = Math.floor(Date.now() / 1000);
+    for (const key of Object.keys(mockChannelStatuses)) {
+      const current = mockChannelStatuses[key];
+      mockChannelStatuses[key] = {
+        ...current,
+        delay_ms: current.delay_ms ? Math.max(24, current.delay_ms + Math.floor(Math.random() * 14 - 7)) : 65,
+        last_evaluated_unix: now,
+      };
+    }
+    return structuredClone(mockChannelStatuses);
+  },
+
+  async getMihomoStatus(): Promise<MihomoRuntimeStatus> {
+    return {
+      running: true,
+      controller_port: 19090,
+      main_proxy_port: mockState.settings.main_proxy_port,
+      active_channels: mockState.strategy_channels.filter((c) => c.enabled).length,
+      total_nodes: mockNodes.length,
+      last_error: null,
+    };
+  },
+};

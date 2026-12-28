@@ -1,46 +1,671 @@
-import { useEffect, useState } from "react";
-import { Shield } from "lucide-react";
-import { getAppCapabilities } from "./api/tauri";
-import type { AppCapabilities } from "./types/ipc";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Menu, PanelTopOpen } from "lucide-react";
+import * as api from "./api/tauri";
+import type {
+  AppCapabilities,
+  AppGroup,
+  AppSettings,
+  AppStateSnapshot,
+  ChannelRuntimeStatus,
+  ChannelsTab,
+  DiscoveryMode,
+  DiscoveryProbeResult,
+  ExternalPortConfig,
+  MihomoRuntimeStatus,
+  PageId,
+  ProxyMode,
+  RuleAction,
+  RuleType,
+  StrategyChannel,
+  SubscriptionSummaryWithRaw,
+  UnifiedNodeInfo,
+} from "./types/ipc";
+import { Sidebar, getNavItems } from "./components/Sidebar";
+import { ModeSwitchBar } from "./components/ModeSwitchBar";
+import { TrayPopover } from "./components/TrayPopover";
+import { StatusDot, ToastContainer, type ToastItem } from "./components/UiPrimitives";
+import { OverviewPage } from "./pages/OverviewPage";
+import { RulesPage } from "./pages/RulesPage";
+import { DiscoveryPage } from "./pages/DiscoveryPage";
+import { ExternalPortsPage } from "./pages/ExternalPortsPage";
+import { StrategyChannelsPage } from "./pages/StrategyChannelsPage";
+import { SubscriptionsPage } from "./pages/SubscriptionsPage";
+import { PacTesterPage } from "./pages/PacTesterPage";
+import { SettingsPage } from "./pages/SettingsPage";
 
-const FALLBACK_CAPABILITIES: AppCapabilities = {
+const INITIAL_CAPABILITIES: AppCapabilities = {
   has_embedded_core: false,
   app_version: "0.1.0",
   edition: "mei-pac",
 };
 
-export default function App() {
-  const [capabilities, setCapabilities] = useState<AppCapabilities>(FALLBACK_CAPABILITIES);
+function useViewportSize() {
+  const [size, setSize] = useState(() => ({
+    width: typeof window !== "undefined" ? window.innerWidth : 1040,
+    height: typeof window !== "undefined" ? window.innerHeight : 680,
+  }));
 
   useEffect(() => {
+    const onResize = () => {
+      setSize({ width: window.innerWidth, height: window.innerHeight });
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  return size;
+}
+
+export default function App() {
+  const { width, height } = useViewportSize();
+  const layoutTier: "wide" | "rail" | "drawer" =
+    width >= 960 ? "wide" : width >= 680 ? "rail" : "drawer";
+  const compactHeight = height < 540;
+
+  const [capabilities, setCapabilities] = useState<AppCapabilities>(INITIAL_CAPABILITIES);
+  const [snapshot, setSnapshot] = useState<AppStateSnapshot | null>(null);
+  const [logDirPath, setLogDirPath] = useState("");
+  const [loading, setLoading] = useState(true);
+
+  // MeiRoute embedded-core state
+  const [subscriptions, setSubscriptions] = useState<SubscriptionSummaryWithRaw[]>([]);
+  const [nodes, setNodes] = useState<UnifiedNodeInfo[]>([]);
+  const [channelStatuses, setChannelStatuses] = useState<Record<string, ChannelRuntimeStatus>>({});
+  const [mihomoStatus, setMihomoStatus] = useState<MihomoRuntimeStatus | null>(null);
+
+  // Discovery probe results
+  const [probeResult, setProbeResult] = useState<DiscoveryProbeResult | null>(null);
+
+  // Navigation & overlay state
+  const [activePage, setActivePage] = useState<PageId>("overview");
+  const [channelsTab, setChannelsTab] = useState<ChannelsTab>("main");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [trayOpen, setTrayOpen] = useState(false);
+
+  // Toast notifications
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastSeq = useRef(0);
+
+  const notify = useCallback(
+    (tone: ToastItem["tone"], message: string) => {
+      const id = ++toastSeq.current;
+      setToasts((prev) => [...prev.slice(-3), { id, tone, message }]);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 3600);
+    },
+    [],
+  );
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const hasEmbeddedCore = capabilities.has_embedded_core;
+  const productName = hasEmbeddedCore ? "MeiRoute" : "Mei PAC";
+
+  const refreshCoreData = useCallback(async () => {
+    const [subs, unifiedNodes, statuses, coreStatus] = await Promise.all([
+      api.listSubscriptions(),
+      api.getUnifiedNodes(),
+      api.getChannelStatuses(),
+      api.getMihomoStatus(),
+    ]);
+    setSubscriptions(subs);
+    setNodes(unifiedNodes);
+    setChannelStatuses(statuses);
+    setMihomoStatus(coreStatus);
+  }, []);
+
+  // Initial bootstrap
+  useEffect(() => {
     let cancelled = false;
-    getAppCapabilities()
-      .then((caps) => {
-        if (!cancelled) {
-          setCapabilities(caps);
+    (async () => {
+      try {
+        const caps = await api.getAppCapabilities();
+        if (cancelled) return;
+        setCapabilities(caps);
+
+        const [stateSnap, logPath] = await Promise.all([
+          api.getState(),
+          api.getLogDirPath().catch(() => ""),
+        ]);
+        if (cancelled) return;
+        setSnapshot(stateSnap);
+        setLogDirPath(logPath);
+
+        if (caps.has_embedded_core) {
+          await refreshCoreData();
         }
-      })
-      .catch(() => {
-        // Fallback when previewed outside Tauri runtime.
-      });
+      } catch (err) {
+        if (!cancelled) {
+          notify("error", err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [notify, refreshCoreData]);
 
-  const productName = capabilities.has_embedded_core ? "MeiRoute" : "Mei PAC";
+  // Sync document title
+  useEffect(() => {
+    document.title = productName;
+  }, [productName]);
+
+  // Sync light / dark / system theme
+  const themeSetting = snapshot?.state.settings.theme ?? "system";
+  useEffect(() => {
+    const root = document.documentElement;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+
+    const apply = () => {
+      const dark = themeSetting === "dark" || (themeSetting === "system" && mq.matches);
+      root.classList.toggle("dark", dark);
+    };
+
+    apply();
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, [themeSetting]);
+
+  // Guard invalid page if edition changes
+  useEffect(() => {
+    if (!hasEmbeddedCore && (activePage === "channels" || activePage === "subs")) {
+      setActivePage("overview");
+    } else if (hasEmbeddedCore && activePage === "ports") {
+      setActivePage("overview");
+    }
+  }, [hasEmbeddedCore, activePage]);
+
+  // Poll discovery status every 1s while active
+  const discoveryActive = snapshot?.discovery_status.active ?? false;
+  useEffect(() => {
+    if (!discoveryActive) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const nextStatus = await api.getDiscoveryStatus();
+        setSnapshot((prev) =>
+          prev ? { ...prev, discovery_status: nextStatus } : prev,
+        );
+        if (!nextStatus.active) {
+          const fresh = await api.getState();
+          setSnapshot(fresh);
+        }
+      } catch {
+        // Ignore transient polling errors
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [discoveryActive]);
+
+  // Unified IPC action handlers
+  const handleNavigate = (page: PageId, tab?: ChannelsTab) => {
+    setActivePage(page);
+    if (tab) setChannelsTab(tab);
+  };
+
+  const handleSetMode = async (mode: ProxyMode) => {
+    try {
+      const next = await api.setProxyMode(mode);
+      setSnapshot(next);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleToggleSysProxy = async (enabled: boolean) => {
+    try {
+      const next = await api.setSysproxyEnabled(enabled);
+      setSnapshot(next);
+      notify("success", enabled ? "系统 PAC 接管已开启" : "已停用并还原系统代理");
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSaveSettings = async (settings: AppSettings) => {
+    try {
+      const next = await api.saveSettings(settings);
+      setSnapshot(next);
+      if (hasEmbeddedCore) {
+        api.getMihomoStatus().then(setMihomoStatus).catch(() => {});
+      }
+      notify("success", "系统设置已保存");
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleToggleAutostart = async (autostart: boolean) => {
+    if (!snapshot) return;
+    await handleSaveSettings({ ...snapshot.state.settings, autostart });
+  };
+
+  const handleCopyPacUrl = () => {
+    if (!snapshot) return;
+    navigator.clipboard?.writeText(snapshot.pac_url).catch(() => {});
+    notify("success", "已复制 PAC 地址");
+  };
+
+  const handleQuickAddRule = async (params: {
+    groupId: string;
+    ruleType: RuleType;
+    value: string;
+    action: RuleAction;
+    targetId: string | null;
+  }) => {
+    try {
+      const next = await api.quickAddRule(params);
+      setSnapshot(next);
+      notify("success", `已添加规则 ${params.value}`);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSaveGroup = async (group: AppGroup) => {
+    try {
+      const next = await api.saveAppGroup(group);
+      setSnapshot(next);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleDeleteCustomGroup = async (groupId: string) => {
+    try {
+      const next = await api.deleteCustomGroup(groupId);
+      setSnapshot(next);
+      notify("success", "已删除自定义分组");
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleToggleGroupEnabled = async (groupId: string, enabled: boolean) => {
+    try {
+      const next = await api.toggleGroupEnabled(groupId, enabled);
+      setSnapshot(next);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSaveExternalPorts = async (ports: ExternalPortConfig[]) => {
+    try {
+      const next = await api.saveExternalPorts(ports);
+      setSnapshot(next);
+      notify("success", "外部代理端口已更新");
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCheckConflict = async () => {
+    try {
+      const conflict = await api.checkSysproxyConflict();
+      setSnapshot((prev) => (prev ? { ...prev, manual_proxy_conflict: conflict } : prev));
+      if (conflict) {
+        notify("warning", `检测到手动代理冲突：${conflict.service_name}`);
+      } else {
+        notify("success", "系统代理状态正常，无手动代理冲突");
+      }
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleStartDiscovery = async (mode: DiscoveryMode, timeoutSecs?: number | null) => {
+    try {
+      const status = await api.startDiscovery(mode, timeoutSecs);
+      setSnapshot((prev) => (prev ? { ...prev, discovery_status: status } : prev));
+      notify("info", mode === "incremental" ? "已开启增量发现模式" : "已开启全量发现模式");
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleStopAndProbe = async () => {
+    try {
+      const result = await api.stopDiscoveryAndProbe();
+      setProbeResult(result);
+      const fresh = await api.getState();
+      setSnapshot(fresh);
+      notify("success", `探测完成，共捕获 ${result.captured_count} 个域名`);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleApplyDiscovery = async (params: {
+    groupId: string;
+    newGroupName: string | null;
+    targetId: string | null;
+    domains: string[];
+    asSuffix: boolean;
+  }) => {
+    try {
+      const next = await api.applyDiscoverySuggestions(params);
+      setSnapshot(next);
+      setProbeResult(null);
+      notify("success", `已将 ${params.domains.length} 条域名写入智能连接规则`);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  // MeiRoute handlers
+  const handleSaveChannels = async (channels: StrategyChannel[]) => {
+    try {
+      const next = await api.saveStrategyChannels(channels);
+      setSnapshot(next);
+      await refreshCoreData();
+      notify("success", "策略通道已保存并同步");
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleEvaluateChannels = async () => {
+    try {
+      const statuses = await api.triggerStrategyEvaluation();
+      setChannelStatuses(statuses);
+      const freshNodes = await api.getUnifiedNodes();
+      setNodes(freshNodes);
+      notify("success", "策略通道评估与节点测速完成");
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleAddSubUrl = async (name: string, url: string) => {
+    try {
+      const subs = await api.addSubscriptionUrl(name, url);
+      setSubscriptions(subs);
+      await refreshCoreData();
+      notify("success", `已添加订阅「${name}」`);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleImportYaml = async (
+    name: string,
+    yamlContent: string,
+    manualQuotaGb: number | null,
+  ) => {
+    try {
+      const subs = await api.importSubscriptionYaml(name, yamlContent, manualQuotaGb);
+      setSubscriptions(subs);
+      await refreshCoreData();
+      notify("success", `已导入本地订阅「${name}」`);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRefreshSub = async (subId: string) => {
+    try {
+      const subs = await api.refreshSubscription(subId);
+      setSubscriptions(subs);
+      await refreshCoreData();
+      notify("success", "订阅已刷新");
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleDeleteSub = async (subId: string) => {
+    try {
+      const subs = await api.deleteSubscription(subId);
+      setSubscriptions(subs);
+      await refreshCoreData();
+      notify("success", "已删除订阅");
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSetManualQuota = async (subId: string, manualQuotaGb: number | null) => {
+    try {
+      const subs = await api.setSubscriptionManualQuota(subId, manualQuotaGb);
+      setSubscriptions(subs);
+      notify("success", "剩余流量标注已更新");
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleImportJson = async (json: string) => {
+    const next = await api.importConfigJson(json);
+    setSnapshot(next);
+  };
+
+  const currentNav = getNavItems(hasEmbeddedCore).find((n) => n.id === activePage);
+  const pageTitle = currentNav?.label ?? "概览";
+
+  if (loading || !snapshot) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-[var(--bg-app)] text-xs text-[var(--text-muted)]">
+        正在加载 {productName}...
+      </div>
+    );
+  }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-slate-50 p-6 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      <div className="flex max-w-md flex-col items-center gap-4 rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-600/10 text-indigo-600 dark:bg-indigo-400/15 dark:text-indigo-400">
-          <Shield className="h-6 w-6" />
+    <div className="flex h-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* 3-Tier Adaptive Sidebar */}
+        <Sidebar
+          hasEmbeddedCore={hasEmbeddedCore}
+          productName={productName}
+          activePage={activePage}
+          onSelectPage={(p) => handleNavigate(p)}
+          sysProxyStatus={snapshot.sysproxy_status}
+          pacPort={snapshot.pac_port}
+          discoveryActive={snapshot.discovery_status.active}
+          onToggleSysProxy={handleToggleSysProxy}
+          layoutTier={layoutTier}
+          compactHeight={compactHeight}
+          drawerOpen={drawerOpen}
+          onCloseDrawer={() => setDrawerOpen(false)}
+        />
+
+        {/* Main Column */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {/* Fixed Top Header */}
+          <header
+            className={`flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 ${
+              compactHeight ? "h-[42px]" : "h-[52px]"
+            }`}
+          >
+            <div className="flex min-w-0 items-center gap-2.5">
+              {layoutTier === "drawer" && (
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(true)}
+                  aria-label="打开导航菜单"
+                  className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+                >
+                  <Menu className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              )}
+              <h1 className="truncate text-sm font-semibold tracking-tight text-[var(--text-primary)]">
+                {pageTitle}
+              </h1>
+              {snapshot.discovery_status.active && (
+                <button
+                  type="button"
+                  onClick={() => handleNavigate("discovery")}
+                  className="hidden cursor-pointer items-center gap-1.5 rounded-full bg-[var(--warning-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--warning)] sm:inline-flex"
+                >
+                  <StatusDot tone="warning" pulse />
+                  <span>探测中 {snapshot.discovery_status.remaining_secs}s</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              <ModeSwitchBar
+                mode={snapshot.state.proxy_mode}
+                onChange={handleSetMode}
+                compact={width < 680}
+              />
+
+              <button
+                type="button"
+                onClick={() => setTrayOpen((v) => !v)}
+                aria-label="打开快捷托盘面板"
+                title="快捷托盘面板"
+                className={`flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  trayOpen
+                    ? "border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <PanelTopOpen className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span className="hidden md:inline">快捷面板</span>
+              </button>
+            </div>
+          </header>
+
+          {/* Independent Scrolling Main Content */}
+          <main
+            className={`min-h-0 flex-1 ${
+              activePage === "rules"
+                ? "overflow-hidden p-4"
+                : "overflow-y-auto p-4 md:p-5"
+            }`}
+          >
+            {activePage === "overview" && (
+              <OverviewPage
+                hasEmbeddedCore={hasEmbeddedCore}
+                snapshot={snapshot}
+                mihomoStatus={mihomoStatus}
+                channelStatuses={channelStatuses}
+                onToggleSysProxy={handleToggleSysProxy}
+                onQuickAddRule={handleQuickAddRule}
+                onCheckConflict={handleCheckConflict}
+                onStartDiscovery={(mode) => handleStartDiscovery(mode)}
+                onEvaluateChannels={handleEvaluateChannels}
+                onCopyPacUrl={handleCopyPacUrl}
+                onNavigate={handleNavigate}
+              />
+            )}
+
+            {activePage === "rules" && (
+              <RulesPage
+                hasEmbeddedCore={hasEmbeddedCore}
+                snapshot={snapshot}
+                isNarrow={width < 680}
+                onSaveGroup={handleSaveGroup}
+                onDeleteCustomGroup={handleDeleteCustomGroup}
+                onToggleGroupEnabled={handleToggleGroupEnabled}
+                onQuickAddRule={handleQuickAddRule}
+              />
+            )}
+
+            {activePage === "discovery" && (
+              <DiscoveryPage
+                hasEmbeddedCore={hasEmbeddedCore}
+                snapshot={snapshot}
+                probeResult={probeResult}
+                onStartDiscovery={handleStartDiscovery}
+                onStopAndProbe={handleStopAndProbe}
+                onApplySuggestions={handleApplyDiscovery}
+              />
+            )}
+
+            {activePage === "ports" && !hasEmbeddedCore && (
+              <ExternalPortsPage
+                ports={snapshot.state.external_ports}
+                onSavePorts={handleSaveExternalPorts}
+              />
+            )}
+
+            {activePage === "channels" && hasEmbeddedCore && (
+              <StrategyChannelsPage
+                activeTab={channelsTab}
+                onChangeTab={setChannelsTab}
+                settings={snapshot.state.settings}
+                channels={snapshot.state.strategy_channels}
+                channelStatuses={channelStatuses}
+                subscriptions={subscriptions}
+                nodes={nodes}
+                onSaveChannels={handleSaveChannels}
+                onSaveSettings={handleSaveSettings}
+                onEvaluateChannels={handleEvaluateChannels}
+                onNotify={notify}
+              />
+            )}
+
+            {activePage === "subs" && hasEmbeddedCore && (
+              <SubscriptionsPage
+                subscriptions={subscriptions}
+                nodes={nodes}
+                onAddSubUrl={handleAddSubUrl}
+                onImportYaml={handleImportYaml}
+                onRefreshSub={handleRefreshSub}
+                onDeleteSub={handleDeleteSub}
+                onSetManualQuota={handleSetManualQuota}
+                onTriggerEvaluation={handleEvaluateChannels}
+              />
+            )}
+
+            {activePage === "pac" && (
+              <PacTesterPage
+                pacRevision={snapshot.pac_revision}
+                pacUrl={snapshot.pac_url}
+                onLoadPacScript={api.previewPac}
+                onEvaluateUrl={api.evaluatePacUrl}
+                onNotify={notify}
+              />
+            )}
+
+            {activePage === "settings" && (
+              <SettingsPage
+                hasEmbeddedCore={hasEmbeddedCore}
+                productName={productName}
+                capabilities={capabilities}
+                snapshot={snapshot}
+                logDirPath={logDirPath}
+                onSaveSettings={handleSaveSettings}
+                onExportJson={api.exportConfigJson}
+                onImportJson={handleImportJson}
+                onCheckConflict={handleCheckConflict}
+                onNotify={notify}
+              />
+            )}
+          </main>
         </div>
-        <h1 className="text-xl font-semibold tracking-tight">{productName}</h1>
-        <p className="text-sm text-slate-500 dark:text-slate-400">
-          白名单优先 PAC 路由管理 · v{capabilities.app_version}
-        </p>
       </div>
-    </main>
+
+      {/* In-App Quick Tray Popover */}
+      <TrayPopover
+        open={trayOpen}
+        onClose={() => setTrayOpen(false)}
+        hasEmbeddedCore={hasEmbeddedCore}
+        productName={productName}
+        snapshot={snapshot}
+        mihomoStatus={mihomoStatus}
+        channelStatuses={channelStatuses}
+        subscriptions={subscriptions}
+        onSetMode={handleSetMode}
+        onToggleSysProxy={handleToggleSysProxy}
+        onToggleAutostart={handleToggleAutostart}
+        onStartDiscovery={(mode) => {
+          handleStartDiscovery(mode);
+        }}
+        onCopyPacUrl={handleCopyPacUrl}
+        onEvaluateChannels={handleEvaluateChannels}
+        onNavigate={handleNavigate}
+      />
+
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+    </div>
   );
 }

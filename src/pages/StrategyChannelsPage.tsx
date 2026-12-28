@@ -1,0 +1,826 @@
+import { useState } from "react";
+import {
+  Plus,
+  Edit3,
+  Trash2,
+  Copy,
+  Check,
+  RefreshCw,
+  AlertTriangle,
+  Sliders,
+  Network,
+  Save,
+} from "lucide-react";
+import type {
+  AppSettings,
+  ChannelRuntimeStatus,
+  ChannelStrategy,
+  ChannelsTab,
+  ListenPolicy,
+  StrategyChannel,
+  SubscriptionSummaryWithRaw,
+  UnifiedNodeInfo,
+} from "../types/ipc";
+import {
+  Badge,
+  ListenPolicyEditor,
+  Modal,
+  StatusDot,
+  Switch,
+  delayTone,
+  formatListenPolicy,
+  listenHostForCopy,
+} from "../components/UiPrimitives";
+
+interface StrategyChannelsPageProps {
+  activeTab: ChannelsTab;
+  onChangeTab: (tab: ChannelsTab) => void;
+  settings: AppSettings;
+  channels: StrategyChannel[];
+  channelStatuses: Record<string, ChannelRuntimeStatus>;
+  subscriptions: SubscriptionSummaryWithRaw[];
+  nodes: UnifiedNodeInfo[];
+  onSaveChannels: (channels: StrategyChannel[]) => Promise<void>;
+  onSaveSettings: (settings: AppSettings) => Promise<void>;
+  onEvaluateChannels: () => Promise<void>;
+  onNotify: (tone: "success" | "error" | "info", msg: string) => void;
+}
+
+interface ChannelDraft {
+  id: string;
+  name: string;
+  enabled: boolean;
+  kind: "main_port" | "standalone_port";
+  standalonePort: string;
+  standaloneListen: ListenPolicy;
+  strategyType: "fastest" | "quota_first" | "fixed";
+  toleranceMs: string;
+  intervalSecs: string;
+  minRemainingGb: string;
+  fixedSubId: string;
+  fixedNodeName: string;
+  blockOnMissing: boolean;
+  fallbackSubId: string;
+  fallbackNodeName: string;
+  subscriptionIds: string[];
+  keywordFilter: string;
+}
+
+export function StrategyChannelsPage({
+  activeTab,
+  onChangeTab,
+  settings,
+  channels,
+  channelStatuses,
+  subscriptions,
+  nodes,
+  onSaveChannels,
+  onSaveSettings,
+  onEvaluateChannels,
+  onNotify,
+}: StrategyChannelsPageProps) {
+  const [mainPortInput, setMainPortInput] = useState(String(settings.main_proxy_port));
+  const [mainListenPolicy, setMainListenPolicy] = useState<ListenPolicy>(
+    settings.main_proxy_listen_policy,
+  );
+  const [savingMain, setSavingMain] = useState(false);
+  const [evaluating, setEvaluating] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [draft, setDraft] = useState<ChannelDraft | null>(null);
+  const [savingDraft, setSavingDraft] = useState(false);
+
+  const mainChannels = channels.filter((c) => c.channel_kind.type === "main_port");
+  const standaloneChannels = channels.filter((c) => c.channel_kind.type === "standalone_port");
+
+  const openCreateModal = (kind: "main_port" | "standalone_port") => {
+    const firstNode = nodes[0];
+    const usedPorts = new Set(
+      standaloneChannels.map((c) =>
+        c.channel_kind.type === "standalone_port" ? c.channel_kind.port : 0,
+      ),
+    );
+    let suggestedPort = settings.main_proxy_port + 1;
+    while (usedPorts.has(suggestedPort)) suggestedPort += 1;
+
+    setDraft({
+      id: "",
+      name: "",
+      enabled: true,
+      kind,
+      standalonePort: String(suggestedPort),
+      standaloneListen: { type: "loopback_only" },
+      strategyType: "fastest",
+      toleranceMs: "50",
+      intervalSecs: "300",
+      minRemainingGb: "15",
+      fixedSubId: firstNode?.subscription_id ?? "",
+      fixedNodeName: firstNode?.original_name ?? "",
+      blockOnMissing: true,
+      fallbackSubId: "",
+      fallbackNodeName: "",
+      subscriptionIds: [],
+      keywordFilter: "",
+    });
+    setModalOpen(true);
+  };
+
+  const openEditModal = (ch: StrategyChannel) => {
+    const kind = ch.channel_kind;
+    const st = ch.strategy;
+    setDraft({
+      id: ch.id,
+      name: ch.name,
+      enabled: ch.enabled,
+      kind: kind.type,
+      standalonePort:
+        kind.type === "standalone_port"
+          ? String(kind.port)
+          : String(settings.main_proxy_port + 1),
+      standaloneListen:
+        kind.type === "standalone_port" && kind.listen_policy
+          ? kind.listen_policy
+          : { type: "loopback_only" },
+      strategyType: st.type,
+      toleranceMs: st.type === "fastest" ? String(st.tolerance_ms) : "50",
+      intervalSecs: st.type === "fastest" ? String(st.interval_secs) : "300",
+      minRemainingGb: st.type === "quota_first" ? String(st.min_remaining_gb) : "15",
+      fixedSubId: st.type === "fixed" ? st.node_ref.subscription_id : nodes[0]?.subscription_id ?? "",
+      fixedNodeName: st.type === "fixed" ? st.node_ref.node_name : nodes[0]?.original_name ?? "",
+      blockOnMissing: st.type === "fixed" ? st.block_on_missing : true,
+      fallbackSubId: st.type === "fixed" && st.fallback_node ? st.fallback_node.subscription_id : "",
+      fallbackNodeName: st.type === "fixed" && st.fallback_node ? st.fallback_node.node_name : "",
+      subscriptionIds: [...ch.subscription_ids],
+      keywordFilter: ch.keyword_filter ?? "",
+    });
+    setModalOpen(true);
+  };
+
+  const handleSaveMainPort = async () => {
+    const portNum = Number(mainPortInput);
+    if (!Number.isInteger(portNum) || portNum < 1024 || portNum > 65535) {
+      onNotify("error", "主路由端口需在 1024–65535 之间");
+      return;
+    }
+    setSavingMain(true);
+    try {
+      await onSaveSettings({
+        ...settings,
+        main_proxy_port: portNum,
+        main_proxy_listen_policy: mainListenPolicy,
+      });
+    } finally {
+      setSavingMain(false);
+    }
+  };
+
+  const handleSaveDraft = async () => {
+    if (!draft || !draft.name.trim()) return;
+    let strategy: ChannelStrategy;
+    if (draft.strategyType === "fastest") {
+      strategy = {
+        type: "fastest",
+        tolerance_ms: Math.max(0, Number(draft.toleranceMs) || 50),
+        interval_secs: Math.max(30, Number(draft.intervalSecs) || 300),
+      };
+    } else if (draft.strategyType === "quota_first") {
+      strategy = {
+        type: "quota_first",
+        min_remaining_gb: Math.max(0, Number(draft.minRemainingGb) || 10),
+      };
+    } else {
+      if (!draft.fixedSubId || !draft.fixedNodeName) {
+        onNotify("error", "固定节点策略必须指定目标节点");
+        return;
+      }
+      strategy = {
+        type: "fixed",
+        node_ref: {
+          subscription_id: draft.fixedSubId,
+          node_name: draft.fixedNodeName,
+        },
+        block_on_missing: draft.blockOnMissing,
+        fallback_node:
+          !draft.blockOnMissing && draft.fallbackSubId && draft.fallbackNodeName
+            ? {
+                subscription_id: draft.fallbackSubId,
+                node_name: draft.fallbackNodeName,
+              }
+            : null,
+      };
+    }
+
+    const standalonePortNum = Number(draft.standalonePort);
+    if (
+      draft.kind === "standalone_port" &&
+      (!Number.isInteger(standalonePortNum) || standalonePortNum < 1024 || standalonePortNum > 65535)
+    ) {
+      onNotify("error", "独立端口号需在 1024–65535 之间");
+      return;
+    }
+
+    const nextChannel: StrategyChannel = {
+      id: draft.id || `ch-${Date.now()}`,
+      name: draft.name.trim(),
+      enabled: draft.enabled,
+      channel_kind:
+        draft.kind === "standalone_port"
+          ? {
+              type: "standalone_port",
+              port: standalonePortNum,
+              listen_policy: draft.standaloneListen,
+            }
+          : { type: "main_port" },
+      strategy,
+      subscription_ids: draft.subscriptionIds,
+      keyword_filter: draft.keywordFilter.trim() || null,
+    };
+
+    setSavingDraft(true);
+    try {
+      const nextList = draft.id
+        ? channels.map((c) => (c.id === draft.id ? nextChannel : c))
+        : [...channels, nextChannel];
+      await onSaveChannels(nextList);
+      setModalOpen(false);
+    } finally {
+      setSavingDraft(false);
+    }
+  };
+
+  const handleToggleEnabled = async (id: string, enabled: boolean) => {
+    await onSaveChannels(channels.map((c) => (c.id === id ? { ...c, enabled } : c)));
+  };
+
+  const handleDelete = async (id: string) => {
+    await onSaveChannels(channels.filter((c) => c.id !== id));
+  };
+
+  const handleCopyStandaloneAddress = (ch: StrategyChannel) => {
+    if (ch.channel_kind.type !== "standalone_port") return;
+    const host = listenHostForCopy(ch.channel_kind.listen_policy);
+    const addr = `${host}:${ch.channel_kind.port}`;
+    navigator.clipboard?.writeText(addr).catch(() => {});
+    setCopiedId(ch.id);
+    onNotify("success", `已复制独立端口地址 ${addr}`);
+    setTimeout(() => setCopiedId(null), 1500);
+  };
+
+  const toggleDraftSub = (subId: string) => {
+    if (!draft) return;
+    const exists = draft.subscriptionIds.includes(subId);
+    setDraft({
+      ...draft,
+      subscriptionIds: exists
+        ? draft.subscriptionIds.filter((id) => id !== subId)
+        : [...draft.subscriptionIds, subId],
+    });
+  };
+
+  const renderChannelCard = (ch: StrategyChannel) => {
+    const st = channelStatuses[ch.id];
+    const blocked = Boolean(st?.blocked_reason);
+    const nodeShort = st?.selected_node ? st.selected_node.split("::").pop() : "待评估";
+    const subNames = ch.subscription_ids
+      .map((id) => subscriptions.find((s) => s.id === id)?.name ?? id)
+      .filter(Boolean);
+
+    const strategyBadge =
+      ch.strategy.type === "fixed"
+        ? { label: "固定节点", tone: "warning" as const }
+        : ch.strategy.type === "fastest"
+          ? { label: `速度优先 (${ch.strategy.tolerance_ms}ms)`, tone: "primary" as const }
+          : { label: `余量优先 (≥${ch.strategy.min_remaining_gb}GB)`, tone: "success" as const };
+
+    return (
+      <div
+        key={ch.id}
+        className={`surface-card surface-card-hover flex flex-col justify-between rounded-xl p-4 ${
+          blocked ? "border-[var(--danger)]/50" : ""
+        } ${ch.enabled ? "" : "opacity-60"}`}
+      >
+        <div>
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <StatusDot tone={blocked ? "danger" : ch.enabled ? "success" : "muted"} />
+                <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                  {ch.name}
+                </span>
+                <Badge tone={strategyBadge.tone}>{strategyBadge.label}</Badge>
+              </div>
+              {ch.channel_kind.type === "standalone_port" && (
+                <p className="mt-1 font-mono text-xs text-[var(--text-secondary)]">
+                  :{ch.channel_kind.port} · {formatListenPolicy(ch.channel_kind.listen_policy)}
+                </p>
+              )}
+            </div>
+            <Switch
+              size="sm"
+              checked={ch.enabled}
+              onChange={(enabled) => handleToggleEnabled(ch.id, enabled)}
+              ariaLabel={`启用通道 ${ch.name}`}
+            />
+          </div>
+
+          {/* Live runtime node & delay */}
+          <div
+            className={`mt-3 flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs ${
+              blocked ? "bg-[var(--danger-soft)]" : "bg-[var(--bg-app)]"
+            }`}
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              {blocked && (
+                <AlertTriangle
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--danger)]"
+                  strokeWidth={1.75}
+                />
+              )}
+              <span
+                className={`truncate font-mono ${
+                  blocked ? "font-medium text-[var(--danger)]" : "text-[var(--text-primary)]"
+                }`}
+              >
+                {blocked ? st?.blocked_reason : nodeShort}
+              </span>
+            </div>
+            {blocked ? (
+              <Badge tone="danger">防漂移阻断</Badge>
+            ) : (
+              <Badge tone={delayTone(st?.delay_ms)}>
+                {st?.delay_ms != null ? `${st.delay_ms}ms` : "--"}
+              </Badge>
+            )}
+          </div>
+
+          {/* Subscription filter chips & keyword */}
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+            {subNames.length > 0 ? (
+              subNames.map((name) => (
+                <Badge key={name} tone="muted">
+                  {name}
+                </Badge>
+              ))
+            ) : (
+              <Badge tone="muted">全部订阅节点池</Badge>
+            )}
+            {ch.keyword_filter && <Badge tone="primary">过滤: {ch.keyword_filter}</Badge>}
+          </div>
+        </div>
+
+        <div className="mt-4 flex items-center justify-between border-t border-[var(--border-subtle)] pt-3">
+          {ch.channel_kind.type === "standalone_port" ? (
+            <button
+              type="button"
+              onClick={() => handleCopyStandaloneAddress(ch)}
+              className="flex cursor-pointer items-center gap-1 text-[11px] font-medium text-[var(--primary)] hover:underline"
+            >
+              {copiedId === ch.id ? (
+                <Check className="h-3.5 w-3.5 text-[var(--success)]" strokeWidth={1.75} />
+              ) : (
+                <Copy className="h-3.5 w-3.5" strokeWidth={1.75} />
+              )}
+              <span>{copiedId === ch.id ? "已复制地址" : "复制代理地址"}</span>
+            </button>
+          ) : (
+            <span className="text-[11px] text-[var(--text-muted)]">
+              挂载于主端口 :{settings.main_proxy_port}
+            </span>
+          )}
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => openEditModal(ch)}
+              className="rounded p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+              title="编辑通道"
+            >
+              <Edit3 className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDelete(ch.id)}
+              className="rounded p-1.5 text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+              title="删除通道"
+            >
+              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="animate-fade-slide space-y-4">
+      {/* Dual-Tab Switcher & Global Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          role="tablist"
+          className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)] p-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "main"}
+            onClick={() => onChangeTab("main")}
+            className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+              activeTab === "main"
+                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Sliders className="h-3.5 w-3.5" strokeWidth={1.75} />
+            <span>主端口策略通道 ({mainChannels.length})</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "standalone"}
+            onClick={() => onChangeTab("standalone")}
+            className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+              activeTab === "standalone"
+                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Network className="h-3.5 w-3.5" strokeWidth={1.75} />
+            <span>独立端口策略 ({standaloneChannels.length})</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={evaluating}
+            onClick={async () => {
+              setEvaluating(true);
+              try {
+                await onEvaluateChannels();
+              } finally {
+                setEvaluating(false);
+              }
+            }}
+            className="btn-secondary flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${evaluating ? "animate-spin" : ""}`}
+              strokeWidth={1.75}
+            />
+            <span>立即重测</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              openCreateModal(activeTab === "main" ? "main_port" : "standalone_port")
+            }
+            className="btn-primary flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+          >
+            <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
+            <span>{activeTab === "main" ? "新建主端口通道" : "新建独立端口"}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Tab 1: Main Port Config Bar + Channels */}
+      {activeTab === "main" && (
+        <>
+          <div className="surface-card flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3">
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <span className="font-semibold text-[var(--text-primary)]">主多策略路由端口</span>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[var(--text-muted)]">端口</span>
+                <input
+                  type="number"
+                  value={mainPortInput}
+                  onChange={(e) => setMainPortInput(e.target.value)}
+                  className="app-input w-24 rounded-lg px-2.5 py-1.5 font-mono text-xs"
+                />
+              </div>
+              <ListenPolicyEditor
+                value={mainListenPolicy}
+                onChange={setMainListenPolicy}
+                compact
+              />
+            </div>
+            <button
+              type="button"
+              disabled={savingMain}
+              onClick={handleSaveMainPort}
+              className="btn-secondary flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+            >
+              <Save className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>{savingMain ? "应用中..." : "保存主端口"}</span>
+            </button>
+          </div>
+
+          {mainChannels.length === 0 ? (
+            <div className="surface-card rounded-xl py-12 text-center text-xs text-[var(--text-muted)]">
+              暂无主端口策略通道，点击右上角「新建主端口通道」创建。
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+              {mainChannels.map(renderChannelCard)}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Tab 2: Standalone Port Channels */}
+      {activeTab === "standalone" && (
+        <>
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--text-secondary)]">
+            独立端口策略会单独暴露专用代理端口（如给浏览器插件、终端工具或局域网设备直连使用），与主端口策略通道完全隔离。
+          </div>
+
+          {standaloneChannels.length === 0 ? (
+            <div className="surface-card rounded-xl py-12 text-center text-xs text-[var(--text-muted)]">
+              暂无独立端口策略，点击右上角「新建独立端口」创建专用直通端口。
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+              {standaloneChannels.map(renderChannelCard)}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Create / Edit Channel Modal */}
+      <Modal
+        open={modalOpen && Boolean(draft)}
+        title={
+          draft?.id
+            ? "编辑策略通道"
+            : draft?.kind === "standalone_port"
+              ? "新建独立端口策略"
+              : "新建主端口策略通道"
+        }
+        onClose={() => setModalOpen(false)}
+        widthClass="max-w-xl"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setModalOpen(false)}
+              className="btn-secondary cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={savingDraft || !draft?.name.trim()}
+              onClick={handleSaveDraft}
+              className="btn-primary cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium"
+            >
+              {savingDraft ? "保存中..." : "保存通道"}
+            </button>
+          </>
+        }
+      >
+        {draft && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block font-medium text-[var(--text-secondary)]">
+                  通道名称
+                </label>
+                <input
+                  type="text"
+                  value={draft.name}
+                  onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                  placeholder="例如：极速浏览 / AI 固定节点"
+                  className="app-input w-full rounded-lg px-3 py-2"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block font-medium text-[var(--text-secondary)]">
+                  路由策略
+                </label>
+                <select
+                  value={draft.strategyType}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      strategyType: e.target.value as "fastest" | "quota_first" | "fixed",
+                    })
+                  }
+                  className="app-input w-full rounded-lg px-2.5 py-2"
+                >
+                  <option value="fastest">速度优先（低延迟自动择优）</option>
+                  <option value="quota_first">剩余流量优先</option>
+                  <option value="fixed">固定节点（防 IP 漂移）</option>
+                </select>
+              </div>
+            </div>
+
+            {draft.kind === "standalone_port" && (
+              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3 space-y-2.5">
+                <p className="font-medium text-[var(--text-primary)]">独立端口配置</p>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[var(--text-muted)]">监听端口</span>
+                    <input
+                      type="number"
+                      value={draft.standalonePort}
+                      onChange={(e) => setDraft({ ...draft, standalonePort: e.target.value })}
+                      className="app-input w-24 rounded-lg px-2.5 py-1.5 font-mono"
+                    />
+                  </div>
+                  <ListenPolicyEditor
+                    value={draft.standaloneListen}
+                    onChange={(p) => setDraft({ ...draft, standaloneListen: p })}
+                    compact
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Strategy Specific Fields */}
+            {draft.strategyType === "fastest" && (
+              <div className="grid grid-cols-2 gap-3 rounded-lg bg-[var(--bg-app)] p-3">
+                <div>
+                  <label className="mb-1 block text-[var(--text-secondary)]">延迟容差 (ms)</label>
+                  <input
+                    type="number"
+                    value={draft.toleranceMs}
+                    onChange={(e) => setDraft({ ...draft, toleranceMs: e.target.value })}
+                    className="app-input w-full rounded-lg px-2.5 py-1.5 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[var(--text-secondary)]">重测周期 (秒)</label>
+                  <input
+                    type="number"
+                    value={draft.intervalSecs}
+                    onChange={(e) => setDraft({ ...draft, intervalSecs: e.target.value })}
+                    className="app-input w-full rounded-lg px-2.5 py-1.5 font-mono"
+                  />
+                </div>
+              </div>
+            )}
+
+            {draft.strategyType === "quota_first" && (
+              <div className="rounded-lg bg-[var(--bg-app)] p-3">
+                <label className="mb-1 block text-[var(--text-secondary)]">
+                  最低剩余流量门槛 (GB)
+                </label>
+                <input
+                  type="number"
+                  step="0.5"
+                  value={draft.minRemainingGb}
+                  onChange={(e) => setDraft({ ...draft, minRemainingGb: e.target.value })}
+                  className="app-input w-36 rounded-lg px-2.5 py-1.5 font-mono"
+                />
+              </div>
+            )}
+
+            {draft.strategyType === "fixed" && (
+              <div className="space-y-3 rounded-lg bg-[var(--bg-app)] p-3">
+                <div>
+                  <label className="mb-1 block font-medium text-[var(--text-secondary)]">
+                    固定目标节点
+                  </label>
+                  <select
+                    value={`${draft.fixedSubId}::${draft.fixedNodeName}`}
+                    onChange={(e) => {
+                      const [subId, ...rest] = e.target.value.split("::");
+                      setDraft({
+                        ...draft,
+                        fixedSubId: subId ?? "",
+                        fixedNodeName: rest.join("::"),
+                      });
+                    }}
+                    className="app-input w-full rounded-lg px-2.5 py-2"
+                  >
+                    <option value="::">请选择节点...</option>
+                    {nodes.map((n) => (
+                      <option
+                        key={n.namespaced_name}
+                        value={`${n.subscription_id}::${n.original_name}`}
+                      >
+                        [{n.subscription_name}] {n.original_name} ({n.node_type})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="font-medium text-[var(--text-primary)]">
+                      节点失效时阻断并告警（推荐）
+                    </p>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      防止敏感账号（如 AI / 金融）静默漂移至其他地区 IP。
+                    </p>
+                  </div>
+                  <Switch
+                    size="sm"
+                    checked={draft.blockOnMissing}
+                    onChange={(checked) => setDraft({ ...draft, blockOnMissing: checked })}
+                    ariaLabel="节点失效阻断"
+                  />
+                </div>
+
+                {!draft.blockOnMissing && (
+                  <div>
+                    <label className="mb-1 block text-[var(--text-secondary)]">
+                      可选备用节点
+                    </label>
+                    <select
+                      value={
+                        draft.fallbackSubId
+                          ? `${draft.fallbackSubId}::${draft.fallbackNodeName}`
+                          : ""
+                      }
+                      onChange={(e) => {
+                        if (!e.target.value) {
+                          setDraft({ ...draft, fallbackSubId: "", fallbackNodeName: "" });
+                          return;
+                        }
+                        const [subId, ...rest] = e.target.value.split("::");
+                        setDraft({
+                          ...draft,
+                          fallbackSubId: subId ?? "",
+                          fallbackNodeName: rest.join("::"),
+                        });
+                      }}
+                      className="app-input w-full rounded-lg px-2.5 py-2"
+                    >
+                      <option value="">不指定备用节点</option>
+                      {nodes.map((n) => (
+                        <option
+                          key={n.namespaced_name}
+                          value={`${n.subscription_id}::${n.original_name}`}
+                        >
+                          [{n.subscription_name}] {n.original_name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Subscription / Provider Multi-Select Filter Chips */}
+            <div>
+              <div className="mb-1.5 flex items-center justify-between">
+                <label className="font-medium text-[var(--text-secondary)]">
+                  限定订阅服务商（多选，留空表示使用全部订阅）
+                </label>
+                {draft.subscriptionIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setDraft({ ...draft, subscriptionIds: [] })}
+                    className="cursor-pointer text-[11px] text-[var(--primary)] hover:underline"
+                  >
+                    清空限定
+                  </button>
+                )}
+              </div>
+              {subscriptions.length === 0 ? (
+                <p className="text-[11px] text-[var(--text-muted)]">暂无订阅可供筛选</p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {subscriptions.map((sub) => {
+                    const selected = draft.subscriptionIds.includes(sub.id);
+                    return (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => toggleDraftSub(sub.id)}
+                        className={`cursor-pointer rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                          selected
+                            ? "border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                        }`}
+                      >
+                        {sub.name} ({sub.node_count})
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Keyword / Region Filter */}
+            <div>
+              <label className="mb-1 block font-medium text-[var(--text-secondary)]">
+                地区 / 关键词过滤（可选，支持竖线分隔如 HK|SG|JP）
+              </label>
+              <input
+                type="text"
+                value={draft.keywordFilter}
+                onChange={(e) => setDraft({ ...draft, keywordFilter: e.target.value })}
+                placeholder="例如：HK|SG|JP"
+                className="app-input w-full rounded-lg px-3 py-2 font-mono"
+              />
+            </div>
+          </div>
+        )}
+      </Modal>
+    </div>
+  );
+}

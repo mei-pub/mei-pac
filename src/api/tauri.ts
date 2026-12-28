@@ -1,6 +1,243 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AppCapabilities } from "../types/ipc";
+import type {
+  AppCapabilities,
+  AppGroup,
+  AppSettings,
+  AppStateSnapshot,
+  ChannelRuntimeStatus,
+  DiscoveryMode,
+  DiscoveryProbeResult,
+  DiscoveryStatus,
+  ExternalPortConfig,
+  ManualProxyConflict,
+  MihomoRuntimeStatus,
+  PacEvalResult,
+  ProxyMode,
+  RuleAction,
+  RuleType,
+  StrategyChannel,
+  SubscriptionSummaryWithRaw,
+  UnifiedNodeInfo,
+} from "../types/ipc";
+import { mockBackend } from "./mock";
 
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+// 1. Capabilities
 export async function getAppCapabilities(): Promise<AppCapabilities> {
+  if (!isTauriRuntime()) return mockBackend.getAppCapabilities();
   return invoke<AppCapabilities>("get_app_capabilities");
+}
+
+// 2. Core PAC & State Commands
+export async function getState(): Promise<AppStateSnapshot> {
+  if (!isTauriRuntime()) return mockBackend.getState();
+  return invoke<AppStateSnapshot>("get_state");
+}
+
+export async function setProxyMode(mode: ProxyMode): Promise<AppStateSnapshot> {
+  if (!isTauriRuntime()) return mockBackend.setProxyMode(mode);
+  return invoke<AppStateSnapshot>("set_proxy_mode", { mode });
+}
+
+export async function setSysproxyEnabled(enabled: boolean): Promise<AppStateSnapshot> {
+  if (!isTauriRuntime()) return mockBackend.setSysproxyEnabled(enabled);
+  return invoke<AppStateSnapshot>("set_sysproxy_enabled", { enabled });
+}
+
+export async function saveAppGroup(group: AppGroup): Promise<AppStateSnapshot> {
+  if (!isTauriRuntime()) return mockBackend.saveAppGroup(group);
+  return invoke<AppStateSnapshot>("save_app_group", { group });
+}
+
+export async function deleteCustomGroup(groupId: string): Promise<AppStateSnapshot> {
+  if (!isTauriRuntime()) return mockBackend.deleteCustomGroup(groupId);
+  return invoke<AppStateSnapshot>("delete_custom_group", { groupId });
+}
+
+export async function toggleGroupEnabled(
+  groupId: string,
+  enabled: boolean,
+): Promise<AppStateSnapshot> {
+  if (!isTauriRuntime()) return mockBackend.toggleGroupEnabled(groupId, enabled);
+  return invoke<AppStateSnapshot>("toggle_group_enabled", { groupId, enabled });
+}
+
+export async function quickAddRule(params: {
+  groupId: string;
+  ruleType: RuleType;
+  value: string;
+  action: RuleAction;
+  targetId: string | null;
+}): Promise<AppStateSnapshot> {
+  if (!isTauriRuntime()) {
+    return mockBackend.quickAddRule(
+      params.groupId,
+      params.ruleType,
+      params.value,
+      params.action,
+      params.targetId,
+    );
+  }
+  return invoke<AppStateSnapshot>("quick_add_rule", params);
+}
+
+export async function saveExternalPorts(ports: ExternalPortConfig[]): Promise<AppStateSnapshot> {
+  if (!isTauriRuntime()) return mockBackend.saveExternalPorts(ports);
+  return invoke<AppStateSnapshot>("save_external_ports", { ports });
+}
+
+export async function saveSettings(settings: AppSettings): Promise<AppStateSnapshot> {
+  if (!isTauriRuntime()) return mockBackend.saveSettings(settings);
+  return invoke<AppStateSnapshot>("save_settings", { settings });
+}
+
+export async function previewPac(): Promise<string> {
+  if (!isTauriRuntime()) return mockBackend.previewPac();
+  return invoke<string>("preview_pac");
+}
+
+export async function evaluatePacUrl(rawUrl: string): Promise<PacEvalResult> {
+  if (!isTauriRuntime()) return mockBackend.evaluatePacUrl(rawUrl);
+  return invoke<PacEvalResult>("evaluate_pac_url", { rawUrl });
+}
+
+export async function exportConfigJson(): Promise<string> {
+  if (!isTauriRuntime()) return mockBackend.exportConfigJson();
+  return invoke<string>("export_config_json");
+}
+
+export async function importConfigJson(json: string): Promise<AppStateSnapshot> {
+  if (!isTauriRuntime()) return mockBackend.importConfigJson(json);
+  return invoke<AppStateSnapshot>("import_config_json", { json });
+}
+
+export async function checkSysproxyConflict(): Promise<ManualProxyConflict | null> {
+  if (!isTauriRuntime()) return mockBackend.checkSysproxyConflict();
+  return invoke<ManualProxyConflict | null>("check_sysproxy_conflict");
+}
+
+export async function getLogDirPath(): Promise<string> {
+  if (!isTauriRuntime()) return mockBackend.getLogDirPath();
+  return invoke<string>("get_log_dir_path");
+}
+
+// 3. Auto-Discovery Commands
+export async function startDiscovery(
+  mode: DiscoveryMode,
+  timeoutSecs?: number | null,
+): Promise<DiscoveryStatus> {
+  if (!isTauriRuntime()) return mockBackend.startDiscovery(mode, timeoutSecs);
+  return invoke<DiscoveryStatus>("start_discovery", {
+    mode,
+    timeoutSecs: timeoutSecs ?? null,
+  });
+}
+
+export async function stopDiscoveryAndProbe(): Promise<DiscoveryProbeResult> {
+  if (!isTauriRuntime()) return mockBackend.stopDiscoveryAndProbe();
+  return invoke<DiscoveryProbeResult>("stop_discovery_and_probe");
+}
+
+export async function getDiscoveryStatus(): Promise<DiscoveryStatus> {
+  if (!isTauriRuntime()) return mockBackend.getDiscoveryStatus();
+  return invoke<DiscoveryStatus>("get_discovery_status");
+}
+
+export async function applyDiscoverySuggestions(params: {
+  groupId: string;
+  newGroupName: string | null;
+  targetId: string | null;
+  domains: string[];
+  asSuffix: boolean;
+}): Promise<AppStateSnapshot> {
+  if (!isTauriRuntime()) {
+    return mockBackend.applyDiscoverySuggestions(
+      params.groupId,
+      params.newGroupName,
+      params.targetId,
+      params.domains,
+      params.asSuffix,
+    );
+  }
+  return invoke<AppStateSnapshot>("apply_discovery_suggestions", params);
+}
+
+// 4. Embedded Core (MeiRoute) Commands
+export async function listSubscriptions(): Promise<SubscriptionSummaryWithRaw[]> {
+  if (!isTauriRuntime()) return mockBackend.listSubscriptions();
+  return invoke<SubscriptionSummaryWithRaw[]>("list_subscriptions");
+}
+
+export async function addSubscriptionUrl(
+  name: string,
+  url: string,
+): Promise<SubscriptionSummaryWithRaw[]> {
+  if (!isTauriRuntime()) return mockBackend.addSubscriptionUrl(name, url);
+  return invoke<SubscriptionSummaryWithRaw[]>("add_subscription_url", { name, url });
+}
+
+export async function importSubscriptionYaml(
+  name: string,
+  yamlContent: string,
+  manualQuotaGb: number | null,
+): Promise<SubscriptionSummaryWithRaw[]> {
+  if (!isTauriRuntime()) {
+    return mockBackend.importSubscriptionYaml(name, yamlContent, manualQuotaGb);
+  }
+  return invoke<SubscriptionSummaryWithRaw[]>("import_subscription_yaml", {
+    name,
+    yamlContent,
+    manualQuotaGb,
+  });
+}
+
+export async function refreshSubscription(subId: string): Promise<SubscriptionSummaryWithRaw[]> {
+  if (!isTauriRuntime()) return mockBackend.refreshSubscription(subId);
+  return invoke<SubscriptionSummaryWithRaw[]>("refresh_subscription", { subId });
+}
+
+export async function deleteSubscription(subId: string): Promise<SubscriptionSummaryWithRaw[]> {
+  if (!isTauriRuntime()) return mockBackend.deleteSubscription(subId);
+  return invoke<SubscriptionSummaryWithRaw[]>("delete_subscription", { subId });
+}
+
+export async function setSubscriptionManualQuota(
+  subId: string,
+  manualQuotaGb: number | null,
+): Promise<SubscriptionSummaryWithRaw[]> {
+  if (!isTauriRuntime()) return mockBackend.setSubscriptionManualQuota(subId, manualQuotaGb);
+  return invoke<SubscriptionSummaryWithRaw[]>("set_subscription_manual_quota", {
+    subId,
+    manualQuotaGb,
+  });
+}
+
+export async function getUnifiedNodes(): Promise<UnifiedNodeInfo[]> {
+  if (!isTauriRuntime()) return mockBackend.getUnifiedNodes();
+  return invoke<UnifiedNodeInfo[]>("get_unified_nodes");
+}
+
+export async function saveStrategyChannels(
+  channels: StrategyChannel[],
+): Promise<AppStateSnapshot> {
+  if (!isTauriRuntime()) return mockBackend.saveStrategyChannels(channels);
+  return invoke<AppStateSnapshot>("save_strategy_channels", { channels });
+}
+
+export async function getChannelStatuses(): Promise<Record<string, ChannelRuntimeStatus>> {
+  if (!isTauriRuntime()) return mockBackend.getChannelStatuses();
+  return invoke<Record<string, ChannelRuntimeStatus>>("get_channel_statuses");
+}
+
+export async function triggerStrategyEvaluation(): Promise<Record<string, ChannelRuntimeStatus>> {
+  if (!isTauriRuntime()) return mockBackend.triggerStrategyEvaluation();
+  return invoke<Record<string, ChannelRuntimeStatus>>("trigger_strategy_evaluation");
+}
+
+export async function getMihomoStatus(): Promise<MihomoRuntimeStatus> {
+  if (!isTauriRuntime()) return mockBackend.getMihomoStatus();
+  return invoke<MihomoRuntimeStatus>("get_mihomo_status");
 }
