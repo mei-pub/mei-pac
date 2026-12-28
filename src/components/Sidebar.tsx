@@ -85,8 +85,12 @@ export function Sidebar({
   if (layoutTier === "rail") {
     return (
       <aside className="flex h-full w-[60px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-        <div className="flex h-[52px] shrink-0 items-center justify-center border-b border-[var(--border-subtle)]">
-          <BrandLogo hasEmbeddedCore={hasEmbeddedCore} size={28} />
+        <div
+          className={`flex shrink-0 items-center justify-center border-b border-[var(--border-subtle)] ${
+            compactHeight ? "h-[42px]" : "h-[52px]"
+          }`}
+        >
+          <BrandLogo hasEmbeddedCore={hasEmbeddedCore} size={compactHeight ? 24 : 28} />
         </div>
 
         <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto px-1.5 py-2.5">

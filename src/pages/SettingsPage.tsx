@@ -54,6 +54,9 @@ export function SettingsPage({
 }: SettingsPageProps) {
   const [tab, setTab] = useState<SettingsTab>("general");
   const [draft, setDraft] = useState<AppSettings>(snapshot.state.settings);
+  const [timeoutInput, setTimeoutInput] = useState(
+    String(snapshot.state.settings.discovery_timeout_secs),
+  );
   const [saving, setSaving] = useState(false);
 
   const [importText, setImportText] = useState("");
@@ -63,7 +66,14 @@ export function SettingsPage({
 
   useEffect(() => {
     setDraft(snapshot.state.settings);
+    setTimeoutInput(String(snapshot.state.settings.discovery_timeout_secs));
   }, [snapshot.state.settings]);
+
+  const clampTimeout = (raw: string): number => {
+    const parsed = Number.parseInt(raw.trim(), 10);
+    if (!Number.isFinite(parsed)) return draft.discovery_timeout_secs;
+    return Math.min(300, Math.max(5, parsed));
+  };
 
   const commitSettings = async (next: AppSettings) => {
     setSaving(true);
@@ -83,7 +93,7 @@ export function SettingsPage({
       a.href = url;
       a.download = `${productName.toLowerCase().replace(/\s+/g, "-")}-backup.json`;
       a.click();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       onNotify("success", "已导出配置备份 JSON");
     } catch (err) {
       onNotify("error", err instanceof Error ? err.message : String(err));
@@ -451,21 +461,27 @@ export function SettingsPage({
             <div className="flex items-center gap-2">
               <input
                 type="number"
-                min={30}
-                max={900}
-                value={draft.discovery_timeout_secs}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    discovery_timeout_secs: Math.max(30, Number(e.target.value) || 180),
-                  })
-                }
+                min={5}
+                max={300}
+                value={timeoutInput}
+                onChange={(e) => setTimeoutInput(e.target.value)}
+                onBlur={() => {
+                  const clamped = clampTimeout(timeoutInput);
+                  setTimeoutInput(String(clamped));
+                  setDraft((prev) => ({ ...prev, discovery_timeout_secs: clamped }));
+                }}
                 className="app-input w-24 rounded-lg px-2.5 py-1.5 font-mono"
               />
               <button
                 type="button"
                 disabled={saving}
-                onClick={() => commitSettings(draft)}
+                onClick={() => {
+                  const clamped = clampTimeout(timeoutInput);
+                  setTimeoutInput(String(clamped));
+                  const next = { ...draft, discovery_timeout_secs: clamped };
+                  setDraft(next);
+                  commitSettings(next);
+                }}
                 className="btn-secondary cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium"
               >
                 应用
@@ -559,7 +575,7 @@ export function SettingsPage({
           </div>
 
           <div className="p-4 text-[11px] leading-relaxed text-[var(--text-muted)]">
-            设计原则：默认直连白名单优先 · 无同步 DNS 阻塞 · 零 TUN 提权 · 零 HTTPS 解密 · 退出自动还原系统代理快照。
+            设计原则：智能连接优先（未命中默认直连） · 无同步 DNS 阻塞 · 零 TUN 提权 · 零 HTTPS 解密 · 退出自动还原系统代理快照。
           </div>
         </section>
       )}

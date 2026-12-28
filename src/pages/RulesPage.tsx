@@ -410,28 +410,45 @@ export function RulesPage({
                     </div>
 
                     <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleRuleAction(rule)}
-                        title="点击切换智能代理 / 例外直连"
-                        className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
-                          rule.action === "proxy"
-                            ? "bg-[var(--success-soft)] text-[var(--success)]"
-                            : "bg-[var(--muted-badge-bg)] text-[var(--text-secondary)]"
-                        }`}
-                      >
-                        {rule.action === "proxy" ? (
-                          <>
-                            <ShieldCheck className="h-3 w-3" strokeWidth={1.75} />
-                            <span>智能代理</span>
-                          </>
-                        ) : (
-                          <>
-                            <Globe className="h-3 w-3" strokeWidth={1.75} />
-                            <span>例外直连</span>
-                          </>
-                        )}
-                      </button>
+                      {(() => {
+                        const isBasePresetRule =
+                          selectedGroup.is_preset && rule.source === "preset";
+                        return (
+                          <button
+                            type="button"
+                            disabled={isBasePresetRule}
+                            onClick={() => {
+                              if (!isBasePresetRule) handleToggleRuleAction(rule);
+                            }}
+                            title={
+                              isBasePresetRule
+                                ? "内置预设规则不可直接改写动作，请先禁用此条再新增一条例外规则"
+                                : "点击切换智能代理 / 例外直连"
+                            }
+                            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                              isBasePresetRule
+                                ? "cursor-not-allowed opacity-75"
+                                : "cursor-pointer"
+                            } ${
+                              rule.action === "proxy"
+                                ? "bg-[var(--success-soft)] text-[var(--success)]"
+                                : "bg-[var(--muted-badge-bg)] text-[var(--text-secondary)]"
+                            }`}
+                          >
+                            {rule.action === "proxy" ? (
+                              <>
+                                <ShieldCheck className="h-3 w-3" strokeWidth={1.75} />
+                                <span>智能代理</span>
+                              </>
+                            ) : (
+                              <>
+                                <Globe className="h-3 w-3" strokeWidth={1.75} />
+                                <span>例外直连</span>
+                              </>
+                            )}
+                          </button>
+                        );
+                      })()}
 
                       {!(selectedGroup.is_preset && rule.source === "preset") && (
                         <button

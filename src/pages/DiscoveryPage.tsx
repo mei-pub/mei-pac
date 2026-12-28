@@ -304,7 +304,10 @@ export function DiscoveryPage({
               <span className="font-medium text-[var(--primary)]">归并预览：</span>
               {probeResult.wildcard_suggestions.map((wc) => (
                 <Badge key={wc.base_domain} tone="primary">
-                  *.{wc.suggested_pattern}（合并 {wc.matched_domains.length} 个子域）
+                  {wc.suggested_pattern.startsWith("*.")
+                    ? wc.suggested_pattern
+                    : `*.${wc.suggested_pattern}`}
+                  （合并 {wc.matched_domains.length} 个子域）
                 </Badge>
               ))}
             </div>
@@ -316,7 +319,7 @@ export function DiscoveryPage({
               const checked = effectiveSelection.has(item.host);
               return (
                 <div
-                  key={item.host}
+                  key={`${item.host}:${item.port}`}
                   onClick={() => toggleHost(item.host, checked)}
                   className="flex cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs hover:bg-[var(--bg-hover)]"
                 >

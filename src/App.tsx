@@ -443,6 +443,9 @@ export default function App() {
   const handleImportJson = async (json: string) => {
     const next = await api.importConfigJson(json);
     setSnapshot(next);
+    if (hasEmbeddedCore) {
+      await refreshCoreData();
+    }
   };
 
   const currentNav = getNavItems(hasEmbeddedCore).find((n) => n.id === activePage);

@@ -791,7 +791,7 @@ export const mockBackend = {
       wildcard_suggestions: [
         {
           base_domain: "cursor.sh",
-          suggested_pattern: "cursor.sh",
+          suggested_pattern: "*.cursor.sh",
           matched_domains: ["api.cursor.sh", "repo.cursor.sh"],
         },
       ],
