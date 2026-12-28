@@ -1,0 +1,34 @@
+{
+  "name": "mei-pac",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "sync:index": "node scripts/sync-agent-index.mjs",
+    "tauri": "tauri",
+    "dev:lite": "tauri dev",
+    "dev:full": "tauri dev --config src-tauri/tauri.full.conf.json --features core-mihomo",
+    "build:lite": "tauri build",
+    "build:full": "tauri build --config src-tauri/tauri.full.conf.json --features core-mihomo"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.0",
+    "@tauri-apps/cli": "^2",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.0",
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.8.0",
+    "vite": "^6.3.0"
+  }
+}

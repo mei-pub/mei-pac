@@ -1,0 +1,65 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            edition: lite
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            edition: full
+          - platform: macos-13
+            target: x86_64-apple-darwin
+            edition: lite
+          - platform: macos-13
+            target: x86_64-apple-darwin
+            edition: full
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            edition: lite
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            edition: full
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Fetch Mihomo sidecar (MeiRoute)
+        if: matrix.edition == 'full'
+        run: node scripts/fetch-mihomo.mjs --target ${{ matrix.target }}
+
+      - name: Typecheck & build frontend
+        run: npm run typecheck && npm run build
+
+      - name: Build Mei PAC (Lite)
+        if: matrix.edition == 'lite'
+        run: npm run build:lite -- --target ${{ matrix.target }}
+
+      - name: Build MeiRoute (Full)
+        if: matrix.edition == 'full'
+        run: npm run build:full -- --target ${{ matrix.target }}
