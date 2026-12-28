@@ -1,0 +1,13 @@
+#!/usr/bin/env sh
+set -eu
+
+# Auto-sync progressive disclosure indexes when docs or agent memory change
+if git diff --cached --name-only | grep -Eq '^(docs/|\.agent/memory/)'; then
+  if command -v node >/dev/null 2>&1; then
+    node scripts/sync-agent-index.mjs
+    git add docs/INDEX.md .agent/memory/INDEX.md
+  elif [ -x /opt/homebrew/bin/node ]; then
+    /opt/homebrew/bin/node scripts/sync-agent-index.mjs
+    git add docs/INDEX.md .agent/memory/INDEX.md
+  fi
+fi
