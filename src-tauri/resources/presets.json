@@ -1,0 +1,365 @@
+{
+  "version": "1.0.0",
+  "groups": [
+    {
+      "id": "preset_github",
+      "name": "GitHub",
+      "category": "developer",
+      "icon": "github",
+      "default_enabled": true,
+      "rules": [
+        {
+          "id": "gh_main",
+          "rule_type": "domain_suffix",
+          "pattern": "github.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gh_usercontent",
+          "rule_type": "domain_suffix",
+          "pattern": "githubusercontent.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gh_assets",
+          "rule_type": "domain_suffix",
+          "pattern": "githubassets.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gh_io",
+          "rule_type": "domain_suffix",
+          "pattern": "github.io",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gh_copilot",
+          "rule_type": "domain_suffix",
+          "pattern": "githubcopilot.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_cursor",
+      "name": "Cursor",
+      "category": "ai",
+      "icon": "cursor",
+      "default_enabled": true,
+      "rules": [
+        {
+          "id": "cursor_sh",
+          "rule_type": "domain_suffix",
+          "pattern": "cursor.sh",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "cursor_com",
+          "rule_type": "domain_suffix",
+          "pattern": "cursor.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "cursor_api2",
+          "rule_type": "domain_exact",
+          "pattern": "api2.cursor.sh",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "cursor_cdn",
+          "rule_type": "domain_suffix",
+          "pattern": "cursor-cdn.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_openai",
+      "name": "OpenAI / ChatGPT",
+      "category": "ai",
+      "icon": "openai",
+      "default_enabled": true,
+      "rules": [
+        {
+          "id": "openai_com",
+          "rule_type": "domain_suffix",
+          "pattern": "openai.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "chatgpt_com",
+          "rule_type": "domain_suffix",
+          "pattern": "chatgpt.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "oaistatic_com",
+          "rule_type": "domain_suffix",
+          "pattern": "oaistatic.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "oaiusercontent_com",
+          "rule_type": "domain_suffix",
+          "pattern": "oaiusercontent.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_claude",
+      "name": "Claude",
+      "category": "ai",
+      "icon": "claude",
+      "default_enabled": true,
+      "rules": [
+        {
+          "id": "claude_ai",
+          "rule_type": "domain_suffix",
+          "pattern": "claude.ai",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "anthropic_com",
+          "rule_type": "domain_suffix",
+          "pattern": "anthropic.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "claude_usercontent",
+          "rule_type": "domain_suffix",
+          "pattern": "claudeusercontent.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_google",
+      "name": "Google",
+      "category": "search",
+      "icon": "google",
+      "default_enabled": true,
+      "rules": [
+        {
+          "id": "google_com",
+          "rule_type": "domain_suffix",
+          "pattern": "google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "googleapis_com",
+          "rule_type": "domain_suffix",
+          "pattern": "googleapis.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gstatic_com",
+          "rule_type": "domain_suffix",
+          "pattern": "gstatic.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "googleusercontent_com",
+          "rule_type": "domain_suffix",
+          "pattern": "googleusercontent.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "youtube_com",
+          "rule_type": "domain_suffix",
+          "pattern": "youtube.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "googlevideo_com",
+          "rule_type": "domain_suffix",
+          "pattern": "googlevideo.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_discord",
+      "name": "Discord",
+      "category": "social",
+      "icon": "discord",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "discord_com",
+          "rule_type": "domain_suffix",
+          "pattern": "discord.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "discordapp_com",
+          "rule_type": "domain_suffix",
+          "pattern": "discordapp.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "discordapp_net",
+          "rule_type": "domain_suffix",
+          "pattern": "discordapp.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "discord_gg",
+          "rule_type": "domain_suffix",
+          "pattern": "discord.gg",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "discord_media",
+          "rule_type": "domain_suffix",
+          "pattern": "discord.media",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_telegram",
+      "name": "Telegram",
+      "category": "social",
+      "icon": "telegram",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "telegram_org",
+          "rule_type": "domain_suffix",
+          "pattern": "telegram.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "t_me",
+          "rule_type": "domain_suffix",
+          "pattern": "t.me",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "telegram_cidr_1",
+          "rule_type": "ip_cidr",
+          "pattern": "91.108.4.0/22",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "telegram_cidr_2",
+          "rule_type": "ip_cidr",
+          "pattern": "91.108.56.0/22",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "telegram_cidr_3",
+          "rule_type": "ip_cidr",
+          "pattern": "149.154.160.0/20",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_steam",
+      "name": "Steam",
+      "category": "gaming",
+      "icon": "steam",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "steamcommunity_com",
+          "rule_type": "domain_suffix",
+          "pattern": "steamcommunity.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "steampowered_com",
+          "rule_type": "domain_suffix",
+          "pattern": "steampowered.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "steamstatic_com",
+          "rule_type": "domain_suffix",
+          "pattern": "steamstatic.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "steamcontent_com",
+          "rule_type": "domain_suffix",
+          "pattern": "steamcontent.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    }
+  ]
+}
