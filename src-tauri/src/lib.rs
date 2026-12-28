@@ -1,3 +1,5 @@
+#[cfg(feature = "core-mihomo")]
+pub mod core_mihomo;
 pub mod discovery;
 pub mod model;
 pub mod pac;
