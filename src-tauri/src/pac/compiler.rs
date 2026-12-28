@@ -1,0 +1,790 @@
+use crate::model::{
+    AppGroup, DiscoveryMode, ExternalPortConfig, ProxyMode, ProxyProtocol, RuleAction, RuleItem,
+    RuleType,
+};
+use ipnet::IpNet;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxyTarget {
+    pub id: String,
+    pub protocol: ProxyProtocol,
+    pub host: String,
+    pub port: u16,
+}
+
+impl ProxyTarget {
+    pub fn to_pac_directive(&self) -> String {
+        match self.protocol {
+            ProxyProtocol::Http => format!("PROXY {}:{}", self.host, self.port),
+            ProxyProtocol::Socks5 => format!("SOCKS5 {}:{}", self.host, self.port),
+        }
+    }
+
+    pub fn from_external_port(port: &ExternalPortConfig) -> Self {
+        Self {
+            id: port.id.clone(),
+            protocol: port.protocol,
+            host: port.host.clone(),
+            port: port.port,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticState {
+    pub mode: DiscoveryMode,
+    pub observer_port: u16,
+}
+
+impl DiagnosticState {
+    pub fn observer_directive(&self) -> String {
+        format!("PROXY 127.0.0.1:{}; DIRECT", self.observer_port)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PacCompileInput {
+    pub proxy_mode: ProxyMode,
+    pub default_target: ProxyTarget,
+    #[serde(default)]
+    pub targets: BTreeMap<String, ProxyTarget>,
+    #[serde(default)]
+    pub groups: Vec<AppGroup>,
+    #[serde(default)]
+    pub diagnostic: Option<DiagnosticState>,
+}
+
+pub(crate) fn normalize_domain(pattern: &str) -> String {
+    pattern
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+pub(crate) fn parse_ip_cidr(pattern: &str) -> Option<IpNet> {
+    let trimmed = pattern.trim();
+    if let Ok(net) = trimmed.parse::<IpNet>() {
+        return Some(net.trunc());
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return Some(IpNet::from(ip));
+    }
+    None
+}
+
+pub(crate) fn url_pattern_to_regex_source(pattern: &str) -> String {
+    let trimmed = pattern.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('/') && trimmed.ends_with('/') {
+        return trimmed[1..trimmed.len() - 1].to_string();
+    }
+
+    let mut out = String::with_capacity(trimmed.len() + 8);
+    out.push('^');
+    for ch in trimmed.chars() {
+        match ch {
+            '*' => out.push_str(".*"),
+            '?' => out.push('.'),
+            '.' | '+' | '(' | ')' | '|' | '^' | '$' | '{' | '}' | '[' | ']' | '\\' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out.push('$');
+    out
+}
+
+pub(crate) fn is_lan_or_loopback_host(host: &str) -> bool {
+    let normalized = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+
+    if normalized.is_empty() {
+        return true;
+    }
+
+    if normalized == "localhost"
+        || normalized.ends_with(".localhost")
+        || normalized.ends_with(".local")
+    {
+        return true;
+    }
+
+    if !normalized.contains('.') && !normalized.contains(':') {
+        return true;
+    }
+
+    if let Ok(ip) = normalized.parse::<IpAddr>() {
+        return is_lan_or_loopback_ip(ip);
+    }
+
+    false
+}
+
+pub(crate) fn is_lan_or_loopback_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_lan_or_loopback_v4(v4),
+        IpAddr::V6(v6) => is_lan_or_loopback_v6(v6),
+    }
+}
+
+fn is_lan_or_loopback_v4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_unspecified()
+        || octets[0] == 0
+        // CGNAT 100.64.0.0/10
+        || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
+}
+
+fn is_lan_or_loopback_v6(ip: Ipv6Addr) -> bool {
+    let seg0 = ip.segments()[0];
+    ip.is_loopback()
+        || ip.is_unspecified()
+        // Unique local fc00::/7
+        || (seg0 & 0xfe00) == 0xfc00
+        // Link-local fe80::/10
+        || (seg0 & 0xffc0) == 0xfe80
+}
+
+pub(crate) fn resolve_rule_directive(
+    input: &PacCompileInput,
+    group: &AppGroup,
+    rule: &RuleItem,
+) -> String {
+    if rule.action == RuleAction::Direct {
+        return "DIRECT".to_string();
+    }
+    let target_id = rule.target_id.as_deref().or(group.target_id.as_deref());
+    if let Some(id) = target_id {
+        if let Some(target) = input.targets.get(id) {
+            return target.to_pac_directive();
+        }
+    }
+    input.default_target.to_pac_directive()
+}
+
+pub(crate) struct CompiledRuleSet {
+    pub direct_exact: Vec<(String, String)>,            // (domain, rule_id)
+    pub direct_suffix: Vec<(String, String)>,           // (suffix, rule_id), sorted longest-first
+    pub direct_cidrs: Vec<(IpNet, String)>,             // (net, rule_id), sorted most-specific first
+    pub direct_url_patterns: Vec<(String, String)>,     // (regex_source, rule_id)
+    pub proxy_exact: Vec<(String, String, String)>,     // (domain, directive, rule_id)
+    pub proxy_suffix: Vec<(String, String, String)>,    // (suffix, directive, rule_id), sorted longest-first
+    pub proxy_cidrs: Vec<(IpNet, String, String)>,      // (net, directive, rule_id), sorted most-specific first
+    pub proxy_url_patterns: Vec<(String, String, String)>, // (regex_source, directive, rule_id)
+}
+
+pub(crate) fn collect_compiled_rules(input: &PacCompileInput) -> CompiledRuleSet {
+    let mut direct_exact = Vec::new();
+    let mut direct_suffix = Vec::new();
+    let mut direct_cidrs = Vec::new();
+    let mut direct_url_patterns = Vec::new();
+
+    let mut proxy_exact = Vec::new();
+    let mut proxy_suffix = Vec::new();
+    let mut proxy_cidrs = Vec::new();
+    let mut proxy_url_patterns = Vec::new();
+
+    for group in &input.groups {
+        if !group.enabled {
+            continue;
+        }
+        for rule in &group.rules {
+            if !rule.enabled {
+                continue;
+            }
+            let directive = resolve_rule_directive(input, group, rule);
+            match (rule.action, rule.rule_type) {
+                (RuleAction::Direct, RuleType::DomainExact) => {
+                    let domain = normalize_domain(&rule.pattern);
+                    if !domain.is_empty() {
+                        direct_exact.push((domain, rule.id.clone()));
+                    }
+                }
+                (RuleAction::Direct, RuleType::DomainSuffix) => {
+                    let suffix = normalize_domain(&rule.pattern);
+                    if !suffix.is_empty() {
+                        direct_suffix.push((suffix, rule.id.clone()));
+                    }
+                }
+                (RuleAction::Direct, RuleType::IpCidr) => {
+                    if let Some(net) = parse_ip_cidr(&rule.pattern) {
+                        direct_cidrs.push((net, rule.id.clone()));
+                    }
+                }
+                (RuleAction::Direct, RuleType::UrlPattern) => {
+                    let trimmed = rule.pattern.trim();
+                    if !trimmed.is_empty() {
+                        direct_url_patterns
+                            .push((url_pattern_to_regex_source(trimmed), rule.id.clone()));
+                    }
+                }
+                (RuleAction::Proxy, RuleType::DomainExact) => {
+                    let domain = normalize_domain(&rule.pattern);
+                    if !domain.is_empty() {
+                        proxy_exact.push((domain, directive, rule.id.clone()));
+                    }
+                }
+                (RuleAction::Proxy, RuleType::DomainSuffix) => {
+                    let suffix = normalize_domain(&rule.pattern);
+                    if !suffix.is_empty() {
+                        proxy_suffix.push((suffix, directive, rule.id.clone()));
+                    }
+                }
+                (RuleAction::Proxy, RuleType::IpCidr) => {
+                    if let Some(net) = parse_ip_cidr(&rule.pattern) {
+                        proxy_cidrs.push((net, directive, rule.id.clone()));
+                    }
+                }
+                (RuleAction::Proxy, RuleType::UrlPattern) => {
+                    let trimmed = rule.pattern.trim();
+                    if !trimmed.is_empty() {
+                        proxy_url_patterns.push((
+                            url_pattern_to_regex_source(trimmed),
+                            directive,
+                            rule.id.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    // Most-specific suffix first (longest suffix first, then lexicographical for determinism)
+    direct_suffix.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+    proxy_suffix.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+
+    // Most-specific CIDR first (highest prefix_len first)
+    direct_cidrs.sort_by(|a, b| {
+        b.0.prefix_len()
+            .cmp(&a.0.prefix_len())
+            .then_with(|| a.0.to_string().cmp(&b.0.to_string()))
+    });
+    proxy_cidrs.sort_by(|a, b| {
+        b.0.prefix_len()
+            .cmp(&a.0.prefix_len())
+            .then_with(|| a.0.to_string().cmp(&b.0.to_string()))
+    });
+
+    CompiledRuleSet {
+        direct_exact,
+        direct_suffix,
+        direct_cidrs,
+        direct_url_patterns,
+        proxy_exact,
+        proxy_suffix,
+        proxy_cidrs,
+        proxy_url_patterns,
+    }
+}
+
+fn js_str(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+fn ipv4_net_to_u32_mask(net: ipnet::Ipv4Net) -> (u32, u32) {
+    let net_u32 = u32::from(net.network());
+    let mask_u32 = u32::from(net.netmask());
+    (net_u32, mask_u32)
+}
+
+const JS_HELPERS: &str = r#"// Generated by Mei-PAC (whitelist-first, non-blocking PAC)
+function matchSuffix(h, s) {
+  return h === s || (h.length > s.length && h.slice(-(s.length + 1)) === "." + s);
+}
+
+function isIpv4Literal(h) {
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) {
+    return false;
+  }
+  var p = h.split(".");
+  for (var i = 0; i < 4; i++) {
+    var n = parseInt(p[i], 10);
+    if (n < 0 || n > 255) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function ipv4ToInt(h) {
+  var p = h.split(".");
+  return (((parseInt(p[0], 10) << 24) |
+           (parseInt(p[1], 10) << 16) |
+           (parseInt(p[2], 10) << 8) |
+            parseInt(p[3], 10)) >>> 0);
+}
+
+function matchIpv4Cidr(ipInt, netInt, mask) {
+  return ((ipInt & mask) >>> 0) === netInt;
+}
+
+function isLanOrLoopback(h) {
+  if (!h || h === "localhost" || matchSuffix(h, "localhost") || matchSuffix(h, "local")) {
+    return true;
+  }
+  if (h.indexOf(".") === -1 && h.indexOf(":") === -1) {
+    return true;
+  }
+  if (h === "::1" || h === "::" || h.indexOf("fe80:") === 0 || h.indexOf("fc") === 0 || h.indexOf("fd") === 0) {
+    return true;
+  }
+  if (isIpv4Literal(h)) {
+    var ip = ipv4ToInt(h);
+    if (matchIpv4Cidr(ip, 2130706432, 4278190080)) return true; // 127.0.0.0/8
+    if (matchIpv4Cidr(ip, 167772160, 4278190080)) return true;  // 10.0.0.0/8
+    if (matchIpv4Cidr(ip, 2886729728, 4293918720)) return true; // 172.16.0.0/12
+    if (matchIpv4Cidr(ip, 3232235520, 4294901760)) return true; // 192.168.0.0/16
+    if (matchIpv4Cidr(ip, 2851995648, 4294901760)) return true; // 169.254.0.0/16
+    if (matchIpv4Cidr(ip, 1681915904, 4290772992)) return true; // 100.64.0.0/10
+    if (matchIpv4Cidr(ip, 0, 4278190080)) return true;          // 0.0.0.0/8
+  }
+  return false;
+}
+"#;
+
+pub fn compile_pac(input: &PacCompileInput) -> String {
+    // Diagnostic FullDirect mode: ignore whitelist, route all non-LAN traffic to observer port
+    if let Some(diag) = &input.diagnostic {
+        if diag.mode == DiscoveryMode::FullDirect {
+            let observer = js_str(&diag.observer_directive());
+            return format!(
+                "{helpers}\nfunction FindProxyForURL(url, host) {{\n  var h = (host || \"\").toLowerCase().replace(/^\\[|\\]$/g, \"\").replace(/\\.$/, \"\");\n  if (isLanOrLoopback(h)) {{ return \"DIRECT\"; }}\n  return {observer};\n}}\n",
+                helpers = JS_HELPERS,
+                observer = observer
+            );
+        }
+    }
+
+    // Normal Direct mode (only when diagnostic mode is not active)
+    if input.diagnostic.is_none() && input.proxy_mode == ProxyMode::Direct {
+        return "// Generated by Mei-PAC (direct mode)\nfunction FindProxyForURL(url, host) {\n  return \"DIRECT\";\n}\n".to_string();
+    }
+
+    // Normal Global mode (only when diagnostic mode is not active)
+    if input.diagnostic.is_none() && input.proxy_mode == ProxyMode::Global {
+        let default_dir = js_str(&input.default_target.to_pac_directive());
+        return format!(
+            "{helpers}\nfunction FindProxyForURL(url, host) {{\n  var h = (host || \"\").toLowerCase().replace(/^\\[|\\]$/g, \"\").replace(/\\.$/, \"\");\n  if (isLanOrLoopback(h)) {{ return \"DIRECT\"; }}\n  return {default_dir};\n}}\n",
+            helpers = JS_HELPERS,
+            default_dir = default_dir
+        );
+    }
+
+    // Whitelist mode OR Diagnostic Incremental mode
+    let rules = collect_compiled_rules(input);
+    let fallback_directive = match &input.diagnostic {
+        Some(diag) if diag.mode == DiscoveryMode::Incremental => diag.observer_directive(),
+        _ => "DIRECT".to_string(),
+    };
+
+    let mut out = String::with_capacity(4096);
+    out.push_str(JS_HELPERS);
+    out.push('\n');
+
+    out.push_str("function FindProxyForURL(url, host) {\n");
+    out.push_str("  var h = (host || \"\").toLowerCase().replace(/^\\[|\\]$/g, \"\").replace(/\\.$/, \"\");\n");
+    out.push_str("  var u = url || \"\";\n");
+
+    // 1. LAN / loopback bypass
+    out.push_str("  if (isLanOrLoopback(h)) { return \"DIRECT\"; }\n");
+
+    // 2. Direct exceptions (exact -> suffix -> CIDR -> URL pattern)
+    if !rules.direct_exact.is_empty() {
+        out.push_str("  var DIRECT_EXACT = {");
+        for (idx, (domain, _)) in rules.direct_exact.iter().enumerate() {
+            if idx > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&format!("{}: 1", js_str(domain)));
+        }
+        out.push_str("};\n");
+        out.push_str("  if (DIRECT_EXACT[h]) { return \"DIRECT\"; }\n");
+    }
+
+    if !rules.direct_suffix.is_empty() {
+        out.push_str("  var DIRECT_SUFFIXES = [");
+        for (idx, (suffix, _)) in rules.direct_suffix.iter().enumerate() {
+            if idx > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&js_str(suffix));
+        }
+        out.push_str("];\n");
+        out.push_str("  for (var di = 0; di < DIRECT_SUFFIXES.length; di++) {\n");
+        out.push_str("    if (matchSuffix(h, DIRECT_SUFFIXES[di])) { return \"DIRECT\"; }\n");
+        out.push_str("  }\n");
+    }
+
+    let direct_v4_cidrs: Vec<_> = rules
+        .direct_cidrs
+        .iter()
+        .filter_map(|(net, _)| match net {
+            IpNet::V4(v4) => Some(*v4),
+            IpNet::V6(_) => None,
+        })
+        .collect();
+    if !direct_v4_cidrs.is_empty() {
+        out.push_str("  if (isIpv4Literal(h)) {\n");
+        out.push_str("    var dip = ipv4ToInt(h);\n");
+        for v4 in &direct_v4_cidrs {
+            let (net_u32, mask_u32) = ipv4_net_to_u32_mask(*v4);
+            out.push_str(&format!(
+                "    if (matchIpv4Cidr(dip, {}, {})) {{ return \"DIRECT\"; }} // {}\n",
+                net_u32, mask_u32, v4
+            ));
+        }
+        out.push_str("  }\n");
+    }
+
+    if !rules.direct_url_patterns.is_empty() {
+        out.push_str("  var DIRECT_URLS = [");
+        for (idx, (regex_src, _)) in rules.direct_url_patterns.iter().enumerate() {
+            if idx > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&format!("new RegExp({})", js_str(regex_src)));
+        }
+        out.push_str("];\n");
+        out.push_str("  for (var du = 0; du < DIRECT_URLS.length; du++) {\n");
+        out.push_str("    if (DIRECT_URLS[du].test(u)) { return \"DIRECT\"; }\n");
+        out.push_str("  }\n");
+    }
+
+    // 3. Exact proxy domains
+    if !rules.proxy_exact.is_empty() {
+        out.push_str("  var EXACT_PROXY = {");
+        for (idx, (domain, directive, _)) in rules.proxy_exact.iter().enumerate() {
+            if idx > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&format!("{}: {}", js_str(domain), js_str(directive)));
+        }
+        out.push_str("};\n");
+        out.push_str("  if (EXACT_PROXY[h]) { return EXACT_PROXY[h]; }\n");
+    }
+
+    // 4. Most-specific proxy domain suffixes
+    if !rules.proxy_suffix.is_empty() {
+        out.push_str("  var SUFFIX_PROXY = [");
+        for (idx, (suffix, directive, _)) in rules.proxy_suffix.iter().enumerate() {
+            if idx > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&format!("[{}, {}]", js_str(suffix), js_str(directive)));
+        }
+        out.push_str("];\n");
+        out.push_str("  for (var si = 0; si < SUFFIX_PROXY.length; si++) {\n");
+        out.push_str("    if (matchSuffix(h, SUFFIX_PROXY[si][0])) { return SUFFIX_PROXY[si][1]; }\n");
+        out.push_str("  }\n");
+    }
+
+    // 5. Literal IP / CIDR proxy rules (IPv4 bitmask without any DNS call)
+    let proxy_v4_cidrs: Vec<_> = rules
+        .proxy_cidrs
+        .iter()
+        .filter_map(|(net, directive, _)| match net {
+            IpNet::V4(v4) => Some((*v4, directive.as_str())),
+            IpNet::V6(_) => None,
+        })
+        .collect();
+    if !proxy_v4_cidrs.is_empty() {
+        out.push_str("  if (isIpv4Literal(h)) {\n");
+        out.push_str("    var pip = ipv4ToInt(h);\n");
+        for (v4, directive) in &proxy_v4_cidrs {
+            let (net_u32, mask_u32) = ipv4_net_to_u32_mask(*v4);
+            out.push_str(&format!(
+                "    if (matchIpv4Cidr(pip, {}, {})) {{ return {}; }} // {}\n",
+                net_u32,
+                mask_u32,
+                js_str(directive),
+                v4
+            ));
+        }
+        out.push_str("  }\n");
+    }
+
+    // 6. Proxy URL patterns
+    if !rules.proxy_url_patterns.is_empty() {
+        out.push_str("  var URL_PROXY = [");
+        for (idx, (regex_src, directive, _)) in rules.proxy_url_patterns.iter().enumerate() {
+            if idx > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&format!(
+                "[new RegExp({}), {}]",
+                js_str(regex_src),
+                js_str(directive)
+            ));
+        }
+        out.push_str("];\n");
+        out.push_str("  for (var ui = 0; ui < URL_PROXY.length; ui++) {\n");
+        out.push_str("    if (URL_PROXY[ui][0].test(u)) { return URL_PROXY[ui][1]; }\n");
+        out.push_str("  }\n");
+    }
+
+    // 7. Fallback
+    out.push_str(&format!("  return {};\n", js_str(&fallback_directive)));
+    out.push_str("}\n");
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{RuleAction, RuleItem, RuleSource, RuleType};
+
+    fn default_target() -> ProxyTarget {
+        ProxyTarget {
+            id: "default".to_string(),
+            protocol: ProxyProtocol::Http,
+            host: "127.0.0.1".to_string(),
+            port: 17890,
+        }
+    }
+
+    fn us_target() -> ProxyTarget {
+        ProxyTarget {
+            id: "us_fixed".to_string(),
+            protocol: ProxyProtocol::Http,
+            host: "127.0.0.1".to_string(),
+            port: 17891,
+        }
+    }
+
+    fn rule(
+        id: &str,
+        rule_type: RuleType,
+        pattern: &str,
+        action: RuleAction,
+        target_id: Option<&str>,
+    ) -> RuleItem {
+        RuleItem {
+            id: id.to_string(),
+            rule_type,
+            pattern: pattern.to_string(),
+            action,
+            enabled: true,
+            target_id: target_id.map(String::from),
+            source: RuleSource::Manual,
+            note: None,
+        }
+    }
+
+    #[test]
+    fn test_pac_compiler_whitelist_priority_and_no_dns_resolve() {
+        let mut targets = BTreeMap::new();
+        targets.insert("us_fixed".to_string(), us_target());
+
+        let input = PacCompileInput {
+            proxy_mode: ProxyMode::Whitelist,
+            default_target: default_target(),
+            targets,
+            groups: vec![AppGroup {
+                id: "grp_test".to_string(),
+                name: "Test".to_string(),
+                category: "custom".to_string(),
+                icon: None,
+                enabled: true,
+                is_preset: false,
+                target_id: None,
+                rules: vec![
+                    rule(
+                        "r_direct",
+                        RuleType::DomainExact,
+                        "direct.github.com",
+                        RuleAction::Direct,
+                        None,
+                    ),
+                    rule(
+                        "r_exact",
+                        RuleType::DomainExact,
+                        "exact.github.com",
+                        RuleAction::Proxy,
+                        Some("us_fixed"),
+                    ),
+                    rule(
+                        "r_suffix_broad",
+                        RuleType::DomainSuffix,
+                        "github.com",
+                        RuleAction::Proxy,
+                        None,
+                    ),
+                    rule(
+                        "r_suffix_specific",
+                        RuleType::DomainSuffix,
+                        "api.github.com",
+                        RuleAction::Proxy,
+                        Some("us_fixed"),
+                    ),
+                    rule(
+                        "r_cidr",
+                        RuleType::IpCidr,
+                        "140.82.112.0/20",
+                        RuleAction::Proxy,
+                        None,
+                    ),
+                    rule(
+                        "r_url",
+                        RuleType::UrlPattern,
+                        "*example.org/special/*",
+                        RuleAction::Proxy,
+                        None,
+                    ),
+                ],
+            }],
+            diagnostic: None,
+        };
+
+        let script = compile_pac(&input);
+
+        // Engineering invariant #1: NEVER emit dnsResolve anywhere in PAC
+        assert!(
+            !script.contains("dnsResolve"),
+            "PAC script must never call dnsResolve"
+        );
+        assert!(script.contains("function FindProxyForURL(url, host)"));
+
+        // Verify priority ordering in generated script:
+        // LAN bypass -> Direct exceptions -> Exact domain -> Most-specific suffix -> Literal IP/CIDR -> URL pattern -> DIRECT fallback
+        let pos_lan = script
+            .find("if (isLanOrLoopback(h))")
+            .expect("LAN bypass check missing");
+        let pos_direct = script
+            .find("direct.github.com")
+            .expect("direct exception missing");
+        let pos_exact = script
+            .find("exact.github.com")
+            .expect("exact domain missing");
+        let pos_suffix_specific = script
+            .find("api.github.com")
+            .expect("specific suffix missing");
+        let pos_suffix_broad = script.find("\"github.com\"").expect("broad suffix missing");
+        let pos_cidr = script
+            .find("140.82.112.0/20")
+            .or_else(|| script.find("2354212864"))
+            .expect("CIDR rule missing");
+        let pos_url = script
+            .find("example\\\\.org")
+            .or_else(|| script.find("example\\.org"))
+            .or_else(|| script.find("example.org"))
+            .expect("URL pattern missing");
+        let pos_fallback = script
+            .rfind("return \"DIRECT\";")
+            .expect("DIRECT fallback missing");
+
+        assert!(
+            pos_lan < pos_direct,
+            "LAN bypass must precede direct exceptions"
+        );
+        assert!(
+            pos_direct < pos_exact,
+            "Direct exceptions must precede exact proxy domains"
+        );
+        assert!(
+            pos_exact < pos_suffix_specific,
+            "Exact domains must precede suffix rules"
+        );
+        assert!(
+            pos_suffix_specific < pos_suffix_broad,
+            "Most-specific suffix must precede broader suffix"
+        );
+        assert!(
+            pos_suffix_broad < pos_cidr,
+            "Suffix rules must precede IP/CIDR rules"
+        );
+        assert!(
+            pos_cidr < pos_url,
+            "IP/CIDR rules must precede URL pattern rules"
+        );
+        assert!(
+            pos_url < pos_fallback,
+            "URL pattern rules must precede DIRECT fallback"
+        );
+    }
+
+    #[test]
+    fn test_pac_compiler_diagnostic_incremental_vs_full_direct() {
+        let base_groups = vec![AppGroup {
+            id: "grp_gh".to_string(),
+            name: "GitHub".to_string(),
+            category: "dev".to_string(),
+            icon: None,
+            enabled: true,
+            is_preset: false,
+            target_id: None,
+            rules: vec![rule(
+                "r_gh",
+                RuleType::DomainSuffix,
+                "github.com",
+                RuleAction::Proxy,
+                None,
+            )],
+        }];
+
+        // Incremental diagnostic mode: whitelisted -> upstream proxy, unmatched -> observer_port
+        let incremental_input = PacCompileInput {
+            proxy_mode: ProxyMode::Whitelist,
+            default_target: default_target(),
+            targets: BTreeMap::new(),
+            groups: base_groups.clone(),
+            diagnostic: Some(DiagnosticState {
+                mode: DiscoveryMode::Incremental,
+                observer_port: 17999,
+            }),
+        };
+        let inc_script = compile_pac(&incremental_input);
+        assert!(!inc_script.contains("dnsResolve"));
+        assert!(
+            inc_script.contains("github.com"),
+            "Incremental mode must preserve whitelisted rules"
+        );
+        assert!(
+            inc_script.contains("PROXY 127.0.0.1:17890"),
+            "Incremental mode must route whitelisted rules to upstream proxy"
+        );
+        assert!(
+            inc_script.contains("PROXY 127.0.0.1:17999; DIRECT"),
+            "Incremental mode must route unmatched traffic to observer port"
+        );
+
+        // FullDirect diagnostic mode: ignores whitelist, routes all non-LAN to observer_port
+        let full_direct_input = PacCompileInput {
+            proxy_mode: ProxyMode::Whitelist,
+            default_target: default_target(),
+            targets: BTreeMap::new(),
+            groups: base_groups,
+            diagnostic: Some(DiagnosticState {
+                mode: DiscoveryMode::FullDirect,
+                observer_port: 17999,
+            }),
+        };
+        let full_script = compile_pac(&full_direct_input);
+        assert!(!full_script.contains("dnsResolve"));
+        assert!(
+            !full_script.contains("github.com"),
+            "FullDirect mode must ignore whitelist rules"
+        );
+        assert!(
+            !full_script.contains("PROXY 127.0.0.1:17890"),
+            "FullDirect mode must not route to upstream proxy"
+        );
+        assert!(
+            full_script.contains("PROXY 127.0.0.1:17999; DIRECT"),
+            "FullDirect mode must route non-LAN traffic to observer port"
+        );
+    }
+}
