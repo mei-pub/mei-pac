@@ -7,6 +7,6 @@
 |---|---|---|---|
 | [ADR-0001 三层解耦架构（PAC 生产 / PAC 生效 / 代理策略层）](adr/0001-three-layer-decoupling.md) | 确定单一规则源、单主多策略路由端口 + 按需独立直通端口，以及可配置监听策略（本机/局域网/自定义 IP）的架构边界。 | `architecture` `pac` `mihomo` `multi-port` `listen-policy` | 2026-12-29 |
 | [ADR-0002 单代码库双版本编译隔离（Lite vs Full）](adr/0002-dual-edition-feature-gating.md) | 使用 Cargo feature core-mihomo 与 Tauri 叠加配置实现 Lite（纯 PAC）与 Full（含 Mihomo）零侵入隔离。 | `build` `tauri` `cargo-features` `lite` `full` | 2026-12-29 |
-| [Mei-PAC 视觉与交互设计规范（UI/UX Spec）](design/ui-ux-spec.md) | 定义 Mei-PAC（Lite/Full 双版本）的视觉语言、语义色板、主窗口布局、系统托盘菜单及五大核心页面的交互规范。 | `design` `ui` `ux` `tokens` `interaction` | 2026-12-29 |
+| [Mei-PAC 视觉与交互设计规范（UI/UX Spec）](design/ui-ux-spec.md) | 定义 Mei PAC 与 Full 版（独立命名）的视觉语言、无 Emoji 线性 SVG 图标规范、微交互动效、小窗口三档自适应、智能连接规则、双 Tab 策略通道（含按订阅筛选）、增强托盘与完整系统设置。 | `design` `ui` `ux` `tokens` `interaction` `icons` `motion` | 2026-12-29 |
 | [Mei-PAC 分阶段实现计划](plans/2026-12-29-mei-pac-implementation-plan.md) | 覆盖 10 个独立可测任务（Tauri v2 双版本骨架、Overlay 存储、PAC 引擎、系统代理、隔离探测、Mihomo 多订阅与策略调度、UI 与 CI）的详细实现计划。 | `plan` `roadmap` `tdd` `tasks` | 2026-12-29 |
 | [Mei-PAC 核心设计规格说明书（Spec）](specs/mei-pac-design.md) | Mei-PAC 三层解耦架构、白名单优先 PAC、增量/全量临时诊断探测、双版本（Lite/Full）与可配置监听策略的完整设计规格。 | `spec` `architecture` `pac` `discovery` `mihomo` | 2026-12-29 |
