@@ -25,3 +25,7 @@ regex = "1"
 [features]
 default = []
 core-mihomo = []
+
+[target.'cfg(target_os = "windows")'.dependencies]
+winreg = "0.55"
+windows-sys = { version = "0.59", features = ["Win32_Networking_WinInet"] }

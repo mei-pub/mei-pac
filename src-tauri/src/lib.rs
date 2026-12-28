@@ -1,6 +1,7 @@
 pub mod model;
 pub mod pac;
 pub mod storage;
+pub mod sysproxy;
 
 use serde::{Deserialize, Serialize};
 
