@@ -1,6 +1,7 @@
 use super::{
     ManualProxyConflict, OsProxySnapshot, ServiceProxySnapshot, SysProxyDriver, SysProxyError,
 };
+use std::collections::HashSet;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -46,6 +47,58 @@ impl MacOsSysProxyDriver {
             proxy_override: None,
         })
     }
+    fn restore_service(&self, svc: &ServiceProxySnapshot) -> Result<(), SysProxyError> {
+        let service = svc.service_name.as_str();
+
+        if svc.auto_proxy_enabled && !svc.auto_proxy_url.is_empty() {
+            run_networksetup(&["-setautoproxyurl", service, &svc.auto_proxy_url])?;
+            run_networksetup(&["-setautoproxystate", service, "on"])?;
+        } else {
+            run_networksetup(&["-setautoproxystate", service, "off"])?;
+        }
+
+        if svc.web_proxy_enabled && !svc.web_proxy_server.is_empty() && svc.web_proxy_port > 0 {
+            let port = svc.web_proxy_port.to_string();
+            run_networksetup(&["-setwebproxy", service, &svc.web_proxy_server, &port])?;
+            run_networksetup(&["-setwebproxystate", service, "on"])?;
+        } else {
+            run_networksetup(&["-setwebproxystate", service, "off"])?;
+        }
+
+        if svc.secure_web_proxy_enabled
+            && !svc.secure_web_proxy_server.is_empty()
+            && svc.secure_web_proxy_port > 0
+        {
+            let port = svc.secure_web_proxy_port.to_string();
+            run_networksetup(&[
+                "-setsecurewebproxy",
+                service,
+                &svc.secure_web_proxy_server,
+                &port,
+            ])?;
+            run_networksetup(&["-setsecurewebproxystate", service, "on"])?;
+        } else {
+            run_networksetup(&["-setsecurewebproxystate", service, "off"])?;
+        }
+
+        if svc.socks_proxy_enabled
+            && !svc.socks_proxy_server.is_empty()
+            && svc.socks_proxy_port > 0
+        {
+            let port = svc.socks_proxy_port.to_string();
+            run_networksetup(&[
+                "-setsocksfirewallproxy",
+                service,
+                &svc.socks_proxy_server,
+                &port,
+            ])?;
+            run_networksetup(&["-setsocksfirewallproxystate", service, "on"])?;
+        } else {
+            run_networksetup(&["-setsocksfirewallproxystate", service, "off"])?;
+        }
+
+        Ok(())
+    }
 }
 
 impl SysProxyDriver for MacOsSysProxyDriver {
@@ -87,57 +140,31 @@ impl SysProxyDriver for MacOsSysProxyDriver {
     }
 
     fn restore_snapshot(&self, snapshot: &OsProxySnapshot) -> Result<(), SysProxyError> {
+        let active_services: HashSet<String> =
+            self.list_active_services()?.into_iter().collect();
+
+        let mut errors: Vec<String> = Vec::new();
+        let mut saw_permission_denied = false;
+
         for svc in &snapshot.services {
-            let service = svc.service_name.as_str();
-
-            if svc.auto_proxy_enabled && !svc.auto_proxy_url.is_empty() {
-                run_networksetup(&["-setautoproxyurl", service, &svc.auto_proxy_url])?;
-                run_networksetup(&["-setautoproxystate", service, "on"])?;
-            } else {
-                run_networksetup(&["-setautoproxystate", service, "off"])?;
+            if !active_services.contains(&svc.service_name) {
+                continue;
             }
-
-            if svc.web_proxy_enabled && !svc.web_proxy_server.is_empty() && svc.web_proxy_port > 0 {
-                let port = svc.web_proxy_port.to_string();
-                run_networksetup(&["-setwebproxy", service, &svc.web_proxy_server, &port])?;
-                run_networksetup(&["-setwebproxystate", service, "on"])?;
-            } else {
-                run_networksetup(&["-setwebproxystate", service, "off"])?;
-            }
-
-            if svc.secure_web_proxy_enabled
-                && !svc.secure_web_proxy_server.is_empty()
-                && svc.secure_web_proxy_port > 0
-            {
-                let port = svc.secure_web_proxy_port.to_string();
-                run_networksetup(&[
-                    "-setsecurewebproxy",
-                    service,
-                    &svc.secure_web_proxy_server,
-                    &port,
-                ])?;
-                run_networksetup(&["-setsecurewebproxystate", service, "on"])?;
-            } else {
-                run_networksetup(&["-setsecurewebproxystate", service, "off"])?;
-            }
-
-            if svc.socks_proxy_enabled
-                && !svc.socks_proxy_server.is_empty()
-                && svc.socks_proxy_port > 0
-            {
-                let port = svc.socks_proxy_port.to_string();
-                run_networksetup(&[
-                    "-setsocksfirewallproxy",
-                    service,
-                    &svc.socks_proxy_server,
-                    &port,
-                ])?;
-                run_networksetup(&["-setsocksfirewallproxystate", service, "on"])?;
-            } else {
-                run_networksetup(&["-setsocksfirewallproxystate", service, "off"])?;
+            if let Err(err) = self.restore_service(svc) {
+                if matches!(err, SysProxyError::PermissionDenied(_)) {
+                    saw_permission_denied = true;
+                }
+                errors.push(format!("{}: {}", svc.service_name, err));
             }
         }
-        Ok(())
+
+        if errors.is_empty() {
+            Ok(())
+        } else if saw_permission_denied {
+            Err(SysProxyError::PermissionDenied(errors.join("; ")))
+        } else {
+            Err(SysProxyError::CommandFailed(errors.join("; ")))
+        }
     }
 
     fn query_manual_proxy_conflict(&self) -> Result<Option<ManualProxyConflict>, SysProxyError> {

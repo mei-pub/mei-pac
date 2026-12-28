@@ -207,7 +207,7 @@ impl<D: SysProxyDriver> SysProxyManager<D> {
 
     pub fn enable_pac(&mut self, pac_url: &str) -> Result<SysProxyStatus, SysProxyError> {
         let snapshot_path = self.snapshot_path();
-        let mut created_snapshot = false;
+        let mut captured_snapshot: Option<OsProxySnapshot> = None;
 
         if !snapshot_path.exists() {
             let snapshot = match self.driver.capture_snapshot() {
@@ -222,7 +222,7 @@ impl<D: SysProxyDriver> SysProxyManager<D> {
                 Err(err) => return Err(err),
             };
             self.write_snapshot(&snapshot)?;
-            created_snapshot = true;
+            captured_snapshot = Some(snapshot);
         }
 
         match self.driver.apply_pac(pac_url, true) {
@@ -233,7 +233,8 @@ impl<D: SysProxyDriver> SysProxyManager<D> {
                 Ok(self.status.clone())
             }
             Err(SysProxyError::PermissionDenied(reason)) => {
-                if created_snapshot {
+                if let Some(snapshot) = captured_snapshot {
+                    let _ = self.driver.restore_snapshot(&snapshot);
                     let _ = std::fs::remove_file(&snapshot_path);
                 }
                 self.status = SysProxyStatus::ManualFallback {
@@ -243,8 +244,10 @@ impl<D: SysProxyDriver> SysProxyManager<D> {
                 Ok(self.status.clone())
             }
             Err(err) => {
-                if created_snapshot {
-                    let _ = std::fs::remove_file(&snapshot_path);
+                if let Some(snapshot) = captured_snapshot {
+                    if self.driver.restore_snapshot(&snapshot).is_ok() {
+                        let _ = std::fs::remove_file(&snapshot_path);
+                    }
                 }
                 Err(err)
             }
@@ -252,6 +255,10 @@ impl<D: SysProxyDriver> SysProxyManager<D> {
     }
 
     pub fn refresh_pac_url(&mut self, pac_url: &str) -> Result<SysProxyStatus, SysProxyError> {
+        if matches!(self.status, SysProxyStatus::Inactive) {
+            return Ok(SysProxyStatus::Inactive);
+        }
+
         match self.driver.refresh_pac(pac_url) {
             Ok(()) => {
                 self.status = SysProxyStatus::Active {
@@ -314,6 +321,8 @@ mod tests {
     struct MockOsState {
         service: ServiceProxySnapshot,
         fail_apply_with_permission_denied: Option<String>,
+        fail_apply_midway_with_command_error: Option<String>,
+        fail_restore_with_command_error: Option<String>,
         operations: Vec<String>,
     }
 
@@ -328,6 +337,8 @@ mod tests {
                 state: Arc::new(Mutex::new(MockOsState {
                     service: initial,
                     fail_apply_with_permission_denied: None,
+                    fail_apply_midway_with_command_error: None,
+                    fail_restore_with_command_error: None,
                     operations: Vec::new(),
                 })),
             }
@@ -335,6 +346,22 @@ mod tests {
 
         fn set_permission_denied(&self, reason: &str) {
             self.state.lock().unwrap().fail_apply_with_permission_denied = Some(reason.to_string());
+        }
+
+        fn set_midway_apply_failure(&self, reason: &str) {
+            self.state
+                .lock()
+                .unwrap()
+                .fail_apply_midway_with_command_error = Some(reason.to_string());
+        }
+
+        fn set_restore_failure(&self, reason: Option<&str>) {
+            self.state.lock().unwrap().fail_restore_with_command_error =
+                reason.map(ToString::to_string);
+        }
+
+        fn operations(&self) -> Vec<String> {
+            self.state.lock().unwrap().operations.clone()
         }
 
         fn current_service(&self) -> ServiceProxySnapshot {
@@ -375,6 +402,10 @@ mod tests {
                 st.service.secure_web_proxy_enabled = false;
                 st.service.socks_proxy_enabled = false;
             }
+            if let Some(reason) = &st.fail_apply_midway_with_command_error {
+                // Simulate partial mutation (manual proxies disabled) before failing
+                return Err(SysProxyError::CommandFailed(reason.clone()));
+            }
             st.service.auto_proxy_enabled = true;
             st.service.auto_proxy_url = pac_url.to_string();
             Ok(())
@@ -394,6 +425,9 @@ mod tests {
         fn restore_snapshot(&self, snapshot: &OsProxySnapshot) -> Result<(), SysProxyError> {
             let mut st = self.state.lock().unwrap();
             st.operations.push("restore_snapshot".to_string());
+            if let Some(reason) = &st.fail_restore_with_command_error {
+                return Err(SysProxyError::CommandFailed(reason.clone()));
+            }
             if let Some(svc) = snapshot.services.first() {
                 st.service = svc.clone();
             }
@@ -610,6 +644,73 @@ mod tests {
         // Snapshot lockfile must be cleaned up so we don't leave a stale lockfile
         assert!(!mgr.snapshot_path().exists());
         // Original OS proxy state must remain untouched
+        assert_eq!(driver.current_service(), initial);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_enable_pac_rolls_back_and_cleans_lockfile_on_midway_apply_failure() {
+        let dir = temp_state_dir("midway_rollback");
+        let initial = sample_manual_service();
+        let driver = MockSysProxyDriver::new(initial.clone());
+        driver.set_midway_apply_failure("networksetup: failed setting auto proxy URL");
+        let mut mgr = SysProxyManager::new(driver.clone(), &dir);
+
+        let err = mgr
+            .enable_pac("http://127.0.0.1:17890/proxy.pac?v=1")
+            .expect_err("midway apply_pac failure must return Err");
+        assert!(matches!(err, SysProxyError::CommandFailed(_)));
+
+        // Rollback must have restored the original manual proxy settings and cleaned lockfile
+        assert_eq!(driver.current_service(), initial);
+        assert!(!mgr.snapshot_path().exists());
+        assert_eq!(mgr.status(), &SysProxyStatus::Inactive);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_enable_pac_keeps_lockfile_when_midway_rollback_also_fails() {
+        let dir = temp_state_dir("midway_rollback_fail");
+        let initial = sample_manual_service();
+        let driver = MockSysProxyDriver::new(initial.clone());
+        driver.set_midway_apply_failure("networksetup: failed setting auto proxy URL");
+        driver.set_restore_failure(Some("networksetup: transient error during rollback"));
+        let mut mgr = SysProxyManager::new(driver.clone(), &dir);
+
+        let err = mgr
+            .enable_pac("http://127.0.0.1:17890/proxy.pac?v=1")
+            .expect_err("midway apply_pac failure must return Err");
+        assert!(matches!(err, SysProxyError::CommandFailed(_)));
+
+        // Because rollback failed, lockfile MUST remain on disk so crash recovery can retry
+        assert!(mgr.snapshot_path().exists());
+
+        // Later recovery succeeds once driver is healthy again
+        driver.set_restore_failure(None);
+        let recovered = mgr
+            .recover_if_crashed()
+            .expect("recover_if_crashed should succeed");
+        assert!(recovered);
+        assert_eq!(driver.current_service(), initial);
+        assert!(!mgr.snapshot_path().exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_refresh_pac_url_is_noop_when_inactive() {
+        let dir = temp_state_dir("refresh_inactive");
+        let initial = sample_manual_service();
+        let driver = MockSysProxyDriver::new(initial.clone());
+        let mut mgr = SysProxyManager::new(driver.clone(), &dir);
+
+        let status = mgr
+            .refresh_pac_url("http://127.0.0.1:17890/proxy.pac?v=2")
+            .expect("refresh_pac_url when inactive should be a no-op");
+        assert_eq!(status, SysProxyStatus::Inactive);
+        assert!(driver.operations().is_empty());
         assert_eq!(driver.current_service(), initial);
 
         let _ = std::fs::remove_dir_all(&dir);
