@@ -1,0 +1,794 @@
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use std::net::IpAddr;
+
+use ipnet::IpNet;
+use regex::RegexBuilder;
+use serde_json::{json, Map, Value};
+
+use crate::core_mihomo::subscription::UnifiedNodePool;
+use crate::model::{AppGroup, ChannelKind, ListenPolicy, RuleAction, RuleType, StrategyChannel};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigGenError {
+    EmptySecret,
+    InvalidPort(u16),
+    DuplicatePort(u16),
+    YamlSerialize(String),
+}
+
+impl fmt::Display for ConfigGenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptySecret => write!(f, "Mihomo controller secret must not be empty"),
+            Self::InvalidPort(port) => write!(f, "invalid port: {port}"),
+            Self::DuplicatePort(port) => write!(f, "duplicate port allocation: {port}"),
+            Self::YamlSerialize(msg) => write!(f, "failed to serialize Mihomo YAML: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigGenError {}
+
+pub fn channel_group_name(channel_id: &str) -> String {
+    format!("ch_{channel_id}")
+}
+
+pub fn standalone_listener_name(channel_id: &str) -> String {
+    format!("standalone_{channel_id}")
+}
+
+pub fn sanitize_provider_filename(provider_key: &str) -> String {
+    let mut sanitized: String = provider_key
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if sanitized.is_empty() {
+        sanitized.push_str("provider");
+    }
+    sanitized
+}
+
+fn provider_subscription_id(namespaced_key: &str) -> Option<&str> {
+    namespaced_key
+        .strip_prefix("sub_")
+        .and_then(|rest| rest.split_once("::"))
+        .map(|(sub_id, _)| sub_id)
+}
+
+fn normalize_domain(pattern: &str) -> String {
+    pattern
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+fn parse_ip_cidr(pattern: &str) -> Option<IpNet> {
+    let trimmed = pattern.trim();
+    if let Ok(net) = trimmed.parse::<IpNet>() {
+        return Some(net.trunc());
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return Some(IpNet::from(ip));
+    }
+    None
+}
+
+fn format_ip_cidr_rule(net: IpNet, target: &str) -> String {
+    match net {
+        IpNet::V4(_) => format!("IP-CIDR,{net},{target},no-resolve"),
+        IpNet::V6(_) => format!("IP-CIDR6,{net},{target},no-resolve"),
+    }
+}
+
+fn matches_keyword_filter(keyword: Option<&str>, original_name: &str, namespaced_name: &str) -> bool {
+    let Some(kw) = keyword.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    if let Ok(re) = RegexBuilder::new(kw).case_insensitive(true).build() {
+        re.is_match(original_name) || re.is_match(namespaced_name)
+    } else {
+        let kw_lower = kw.to_lowercase();
+        original_name.to_lowercase().contains(&kw_lower)
+            || namespaced_name.to_lowercase().contains(&kw_lower)
+    }
+}
+
+fn push_unique(bucket: &mut Vec<String>, seen: &mut HashSet<String>, rule: String) {
+    if seen.insert(rule.clone()) {
+        bucket.push(rule);
+    }
+}
+
+pub fn generate_mihomo_config(
+    pool: &UnifiedNodePool,
+    channels: &[StrategyChannel],
+    groups: &[AppGroup],
+    main_port: u16,
+    main_listen: ListenPolicy,
+    controller_port: u16,
+    secret: &str,
+) -> Result<String, ConfigGenError> {
+    if secret.trim().is_empty() {
+        return Err(ConfigGenError::EmptySecret);
+    }
+    if main_port == 0 {
+        return Err(ConfigGenError::InvalidPort(0));
+    }
+    if controller_port == 0 {
+        return Err(ConfigGenError::InvalidPort(0));
+    }
+
+    let mut used_ports: HashSet<u16> = HashSet::new();
+    used_ports.insert(main_port);
+    if !used_ports.insert(controller_port) {
+        return Err(ConfigGenError::DuplicatePort(controller_port));
+    }
+
+    let enabled_channels: Vec<&StrategyChannel> = channels.iter().filter(|c| c.enabled).collect();
+    for ch in &enabled_channels {
+        if let ChannelKind::StandalonePort { port, .. } = &ch.channel_kind {
+            if *port == 0 {
+                return Err(ConfigGenError::InvalidPort(0));
+            }
+            if !used_ports.insert(*port) {
+                return Err(ConfigGenError::DuplicatePort(*port));
+            }
+        }
+    }
+
+    let mut root = Map::new();
+    root.insert("mixed-port".to_string(), json!(main_port));
+    root.insert(
+        "bind-address".to_string(),
+        json!(main_listen.bind_ip().to_string()),
+    );
+    root.insert(
+        "allow-lan".to_string(),
+        json!(!matches!(main_listen, ListenPolicy::LoopbackOnly)),
+    );
+    root.insert("mode".to_string(), json!("rule"));
+    root.insert("log-level".to_string(), json!("info"));
+    // Security red line: external-controller MUST ALWAYS bind loopback 127.0.0.1.
+    root.insert(
+        "external-controller".to_string(),
+        json!(format!("127.0.0.1:{controller_port}")),
+    );
+    root.insert("secret".to_string(), json!(secret));
+
+    let proxies: Vec<Value> = pool.nodes.iter().map(|n| n.raw_proxy.clone()).collect();
+    root.insert("proxies".to_string(), Value::Array(proxies));
+
+    if !pool.proxy_providers.is_empty() {
+        let mut isolated_providers: BTreeMap<String, Value> = BTreeMap::new();
+        for (key, val) in &pool.proxy_providers {
+            let mut provider = val.clone();
+            let isolated_path = format!("./providers/{}.yaml", sanitize_provider_filename(key));
+            if let Some(obj) = provider.as_object_mut() {
+                obj.insert("path".to_string(), Value::String(isolated_path));
+            }
+            isolated_providers.insert(key.clone(), provider);
+        }
+        let providers_val = serde_json::to_value(isolated_providers)
+            .map_err(|e| ConfigGenError::YamlSerialize(e.to_string()))?;
+        root.insert("proxy-providers".to_string(), providers_val);
+    }
+
+    let mut proxy_groups: Vec<Value> = Vec::with_capacity(enabled_channels.len());
+    let mut listeners: Vec<Value> = Vec::new();
+    let mut enabled_channel_ids: HashSet<&str> = HashSet::with_capacity(enabled_channels.len());
+
+    for ch in &enabled_channels {
+        enabled_channel_ids.insert(ch.id.as_str());
+        let group_name = channel_group_name(&ch.id);
+
+        let mut member_proxies: Vec<String> = pool
+            .nodes
+            .iter()
+            .filter(|node| {
+                (ch.subscription_ids.is_empty()
+                    || ch.subscription_ids.contains(&node.subscription_id))
+                    && matches_keyword_filter(
+                        ch.keyword_filter.as_deref(),
+                        &node.original_name,
+                        &node.namespaced_name,
+                    )
+            })
+            .map(|node| node.namespaced_name.clone())
+            .collect();
+        // Append REJECT as a selectable member for fixed-node anti-drift blocking.
+        member_proxies.push("REJECT".to_string());
+
+        let matched_providers: Vec<String> = pool
+            .proxy_providers
+            .keys()
+            .filter(|key| {
+                ch.subscription_ids.is_empty()
+                    || provider_subscription_id(key)
+                        .map(|sid| ch.subscription_ids.iter().any(|allowed| allowed == sid))
+                        .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+
+        let mut group_obj = Map::new();
+        group_obj.insert("name".to_string(), json!(group_name));
+        group_obj.insert("type".to_string(), json!("select"));
+        group_obj.insert("proxies".to_string(), json!(member_proxies));
+        if !matched_providers.is_empty() {
+            group_obj.insert("use".to_string(), json!(matched_providers));
+        }
+        proxy_groups.push(Value::Object(group_obj));
+
+        if let ChannelKind::StandalonePort {
+            port,
+            listen_policy,
+        } = &ch.channel_kind
+        {
+            let effective_listen = listen_policy.as_ref().unwrap_or(&main_listen);
+            listeners.push(json!({
+                "name": standalone_listener_name(&ch.id),
+                "type": "mixed",
+                "port": port,
+                "listen": effective_listen.bind_ip().to_string(),
+                "proxy": group_name,
+            }));
+        }
+    }
+
+    root.insert("proxy-groups".to_string(), Value::Array(proxy_groups));
+
+    if !listeners.is_empty() {
+        root.insert("listeners".to_string(), Value::Array(listeners));
+    }
+
+    let default_target = enabled_channels
+        .iter()
+        .find(|ch| matches!(ch.channel_kind, ChannelKind::MainPort))
+        .or_else(|| enabled_channels.first())
+        .map(|ch| channel_group_name(&ch.id))
+        .unwrap_or_else(|| "DIRECT".to_string());
+
+    let mut direct_rules: Vec<String> = Vec::new();
+    let mut exact_proxy_rules: Vec<String> = Vec::new();
+    let mut suffix_proxy_rules: Vec<String> = Vec::new();
+    let mut ip_proxy_rules: Vec<String> = Vec::new();
+    let mut seen_rules: HashSet<String> = HashSet::new();
+
+    for group in groups.iter().filter(|g| g.enabled) {
+        for rule in group.rules.iter().filter(|r| r.enabled) {
+            let target: String = match rule.action {
+                RuleAction::Direct => "DIRECT".to_string(),
+                RuleAction::Proxy => {
+                    let candidate = rule.target_id.as_deref().or(group.target_id.as_deref());
+                    match candidate {
+                        Some(tid) if enabled_channel_ids.contains(tid) => channel_group_name(tid),
+                        _ => default_target.clone(),
+                    }
+                }
+            };
+
+            match (rule.action, rule.rule_type) {
+                (RuleAction::Direct, RuleType::DomainExact) => {
+                    let dom = normalize_domain(&rule.pattern);
+                    if !dom.is_empty() {
+                        push_unique(
+                            &mut direct_rules,
+                            &mut seen_rules,
+                            format!("DOMAIN,{dom},DIRECT"),
+                        );
+                    }
+                }
+                (RuleAction::Direct, RuleType::DomainSuffix) => {
+                    let dom = normalize_domain(&rule.pattern);
+                    if !dom.is_empty() {
+                        push_unique(
+                            &mut direct_rules,
+                            &mut seen_rules,
+                            format!("DOMAIN-SUFFIX,{dom},DIRECT"),
+                        );
+                    }
+                }
+                (RuleAction::Direct, RuleType::IpCidr) => {
+                    if let Some(net) = parse_ip_cidr(&rule.pattern) {
+                        push_unique(
+                            &mut direct_rules,
+                            &mut seen_rules,
+                            format_ip_cidr_rule(net, "DIRECT"),
+                        );
+                    }
+                }
+                (RuleAction::Proxy, RuleType::DomainExact) => {
+                    let dom = normalize_domain(&rule.pattern);
+                    if !dom.is_empty() {
+                        push_unique(
+                            &mut exact_proxy_rules,
+                            &mut seen_rules,
+                            format!("DOMAIN,{dom},{target}"),
+                        );
+                    }
+                }
+                (RuleAction::Proxy, RuleType::DomainSuffix) => {
+                    let dom = normalize_domain(&rule.pattern);
+                    if !dom.is_empty() {
+                        push_unique(
+                            &mut suffix_proxy_rules,
+                            &mut seen_rules,
+                            format!("DOMAIN-SUFFIX,{dom},{target}"),
+                        );
+                    }
+                }
+                (RuleAction::Proxy, RuleType::IpCidr) => {
+                    if let Some(net) = parse_ip_cidr(&rule.pattern) {
+                        push_unique(
+                            &mut ip_proxy_rules,
+                            &mut seen_rules,
+                            format_ip_cidr_rule(net, &target),
+                        );
+                    }
+                }
+                (_, RuleType::UrlPattern) => {
+                    // URL-path patterns are handled at PAC layer and omitted in Mihomo L4 rules.
+                }
+            }
+        }
+    }
+
+    let mut rules: Vec<String> = Vec::with_capacity(
+        direct_rules.len()
+            + exact_proxy_rules.len()
+            + suffix_proxy_rules.len()
+            + ip_proxy_rules.len()
+            + 1,
+    );
+    rules.extend(direct_rules);
+    rules.extend(exact_proxy_rules);
+    rules.extend(suffix_proxy_rules);
+    rules.extend(ip_proxy_rules);
+    rules.push(format!("MATCH,{default_target}"));
+
+    root.insert("rules".to_string(), json!(rules));
+
+    serde_yaml::to_string(&Value::Object(root))
+        .map_err(|e| ConfigGenError::YamlSerialize(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core_mihomo::subscription::{build_unified_node_pool, SubscriptionRecord};
+    use crate::model::{
+        ChannelKind, ChannelStrategy, NodeRef, RuleAction, RuleItem, RuleSource, RuleType,
+    };
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    fn sample_pool() -> UnifiedNodePool {
+        let sub_a = SubscriptionRecord {
+            id: "a".to_string(),
+            name: "Sub A".to_string(),
+            url: Some("https://a.example/sub.yaml".to_string()),
+            enabled: true,
+            proxies: vec![
+                json!({
+                    "name": "HK 01",
+                    "type": "ss",
+                    "server": "hk1.example.com",
+                    "port": 443,
+                    "cipher": "aes-256-gcm",
+                    "password": "pw"
+                }),
+                json!({
+                    "name": "US 01",
+                    "type": "vmess",
+                    "server": "us1.example.com",
+                    "port": 443
+                }),
+            ],
+            proxy_providers: BTreeMap::from([(
+                "edge".to_string(),
+                json!({
+                    "type": "http",
+                    "url": "https://a.example/provider.yaml",
+                    "path": "./shared.yaml",
+                    "interval": 3600
+                }),
+            )]),
+            userinfo: None,
+            manual_quota_gb: Some(100.0),
+            last_updated: None,
+        };
+
+        let sub_b = SubscriptionRecord {
+            id: "b".to_string(),
+            name: "Sub B".to_string(),
+            url: Some("https://b.example/sub.yaml".to_string()),
+            enabled: true,
+            proxies: vec![json!({
+                "name": "JP 01",
+                "type": "trojan",
+                "server": "jp1.example.com",
+                "port": 443,
+                "password": "pw"
+            })],
+            proxy_providers: BTreeMap::from([(
+                "edge".to_string(),
+                json!({
+                    "type": "http",
+                    "url": "https://b.example/provider.yaml",
+                    "path": "./shared.yaml",
+                    "interval": 3600
+                }),
+            )]),
+            userinfo: None,
+            manual_quota_gb: Some(50.0),
+            last_updated: None,
+        };
+
+        build_unified_node_pool(&[sub_a, sub_b])
+    }
+
+    #[test]
+    fn test_config_gen_single_main_port_multi_strategy_and_optional_exposed_listeners() {
+        let pool = sample_pool();
+        let channels = vec![
+            StrategyChannel {
+                id: "fast".to_string(),
+                name: "Fast Main".to_string(),
+                enabled: true,
+                channel_kind: ChannelKind::MainPort,
+                strategy: ChannelStrategy::Fastest {
+                    tolerance_ms: 80,
+                    interval_secs: 300,
+                },
+                subscription_ids: vec![],
+                keyword_filter: None,
+            },
+            StrategyChannel {
+                id: "ai_fixed".to_string(),
+                name: "AI Fixed US".to_string(),
+                enabled: true,
+                channel_kind: ChannelKind::StandalonePort {
+                    port: 17891,
+                    listen_policy: Some(ListenPolicy::Custom(IpAddr::V4(Ipv4Addr::new(
+                        192, 168, 1, 10,
+                    )))),
+                },
+                strategy: ChannelStrategy::Fixed {
+                    node_ref: NodeRef {
+                        subscription_id: "a".to_string(),
+                        node_name: "US 01".to_string(),
+                    },
+                    block_on_missing: true,
+                    fallback_node: None,
+                },
+                subscription_ids: vec!["a".to_string()],
+                keyword_filter: Some("US".to_string()),
+            },
+            StrategyChannel {
+                id: "disabled_ch".to_string(),
+                name: "Disabled".to_string(),
+                enabled: false,
+                channel_kind: ChannelKind::StandalonePort {
+                    port: 17892,
+                    listen_policy: None,
+                },
+                strategy: ChannelStrategy::QuotaFirst {
+                    min_remaining_gb: 10.0,
+                },
+                subscription_ids: vec![],
+                keyword_filter: None,
+            },
+        ];
+
+        let groups = vec![AppGroup {
+            id: "ai".to_string(),
+            name: "AI".to_string(),
+            category: "ai".to_string(),
+            icon: None,
+            enabled: true,
+            is_preset: false,
+            target_id: Some("ai_fixed".to_string()),
+            rules: vec![
+                RuleItem {
+                    id: "r1".to_string(),
+                    rule_type: RuleType::DomainSuffix,
+                    pattern: "openai.com".to_string(),
+                    action: RuleAction::Proxy,
+                    enabled: true,
+                    target_id: None,
+                    source: RuleSource::Manual,
+                    note: None,
+                },
+                RuleItem {
+                    id: "r2".to_string(),
+                    rule_type: RuleType::DomainExact,
+                    pattern: "status.openai.com".to_string(),
+                    action: RuleAction::Direct,
+                    enabled: true,
+                    target_id: None,
+                    source: RuleSource::Manual,
+                    note: None,
+                },
+                RuleItem {
+                    id: "r3".to_string(),
+                    rule_type: RuleType::DomainExact,
+                    pattern: "api.github.com".to_string(),
+                    action: RuleAction::Proxy,
+                    enabled: true,
+                    target_id: Some("fast".to_string()),
+                    source: RuleSource::Manual,
+                    note: None,
+                },
+                RuleItem {
+                    id: "r4".to_string(),
+                    rule_type: RuleType::IpCidr,
+                    pattern: "1.1.1.0/24".to_string(),
+                    action: RuleAction::Proxy,
+                    enabled: true,
+                    target_id: Some("fast".to_string()),
+                    source: RuleSource::Manual,
+                    note: None,
+                },
+            ],
+        }];
+
+        let yaml_str = generate_mihomo_config(
+            &pool,
+            &channels,
+            &groups,
+            17890,
+            ListenPolicy::LanAll,
+            19090,
+            "super-secret-token",
+        )
+        .expect("should generate valid Mihomo YAML");
+
+        let parsed: serde_yaml::Value =
+            serde_yaml::from_str(&yaml_str).expect("generated output must be valid YAML");
+
+        // Top-level ports & security invariants
+        assert_eq!(parsed["mixed-port"].as_u64(), Some(17890));
+        assert_eq!(parsed["bind-address"].as_str(), Some("0.0.0.0"));
+        assert_eq!(parsed["allow-lan"].as_bool(), Some(true));
+        assert_eq!(parsed["mode"].as_str(), Some("rule"));
+        assert_eq!(
+            parsed["external-controller"].as_str(),
+            Some("127.0.0.1:19090"),
+            "external-controller must always bind loopback 127.0.0.1"
+        );
+        assert_eq!(parsed["secret"].as_str(), Some("super-secret-token"));
+
+        // Proxy-providers disk path isolation
+        let providers = parsed["proxy-providers"]
+            .as_mapping()
+            .expect("proxy-providers should be a mapping");
+        let path_a = providers
+            .get(serde_yaml::Value::String("sub_a::edge".to_string()))
+            .and_then(|v| v.get("path"))
+            .and_then(|v| v.as_str())
+            .expect("sub_a::edge should have isolated path");
+        let path_b = providers
+            .get(serde_yaml::Value::String("sub_b::edge".to_string()))
+            .and_then(|v| v.get("path"))
+            .and_then(|v| v.as_str())
+            .expect("sub_b::edge should have isolated path");
+        assert!(path_a.starts_with("./providers/"));
+        assert!(path_b.starts_with("./providers/"));
+        assert_ne!(path_a, path_b);
+
+        // Proxy-groups: one select group per enabled channel, with REJECT appended
+        let proxy_groups = parsed["proxy-groups"]
+            .as_sequence()
+            .expect("proxy-groups should be a sequence");
+        assert_eq!(proxy_groups.len(), 2);
+
+        let ch_fast = &proxy_groups[0];
+        assert_eq!(ch_fast["name"].as_str(), Some("ch_fast"));
+        assert_eq!(ch_fast["type"].as_str(), Some("select"));
+        let fast_proxies: Vec<&str> = ch_fast["proxies"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(
+            fast_proxies,
+            vec!["sub_a::HK 01", "sub_a::US 01", "sub_b::JP 01", "REJECT"]
+        );
+        let fast_use: Vec<&str> = ch_fast["use"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(fast_use, vec!["sub_a::edge", "sub_b::edge"]);
+
+        let ch_ai = &proxy_groups[1];
+        assert_eq!(ch_ai["name"].as_str(), Some("ch_ai_fixed"));
+        assert_eq!(ch_ai["type"].as_str(), Some("select"));
+        let ai_proxies: Vec<&str> = ch_ai["proxies"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(ai_proxies, vec!["sub_a::US 01", "REJECT"]);
+        let ai_use: Vec<&str> = ch_ai["use"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(ai_use, vec!["sub_a::edge"]);
+
+        // Listeners: ONLY enabled StandalonePort channels
+        let listeners = parsed["listeners"]
+            .as_sequence()
+            .expect("listeners should exist for standalone channels");
+        assert_eq!(listeners.len(), 1);
+        assert_eq!(listeners[0]["name"].as_str(), Some("standalone_ai_fixed"));
+        assert_eq!(listeners[0]["type"].as_str(), Some("mixed"));
+        assert_eq!(listeners[0]["port"].as_u64(), Some(17891));
+        assert_eq!(listeners[0]["listen"].as_str(), Some("192.168.1.10"));
+        assert_eq!(listeners[0]["proxy"].as_str(), Some("ch_ai_fixed"));
+
+        // Rules: Direct first, then DOMAIN, DOMAIN-SUFFIX, IP-CIDR, ending with MATCH
+        let rules: Vec<&str> = parsed["rules"]
+            .as_sequence()
+            .expect("rules should be a sequence")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(
+            rules,
+            vec![
+                "DOMAIN,status.openai.com,DIRECT",
+                "DOMAIN,api.github.com,ch_fast",
+                "DOMAIN-SUFFIX,openai.com,ch_ai_fixed",
+                "IP-CIDR,1.1.1.0/24,ch_fast,no-resolve",
+                "MATCH,ch_fast",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_config_gen_rejects_duplicate_exposed_ports() {
+        let pool = sample_pool();
+
+        // Case 1: Two standalone channels claim the same port
+        let dup_channels = vec![
+            StrategyChannel {
+                id: "c1".to_string(),
+                name: "C1".to_string(),
+                enabled: true,
+                channel_kind: ChannelKind::StandalonePort {
+                    port: 17895,
+                    listen_policy: None,
+                },
+                strategy: ChannelStrategy::Fastest {
+                    tolerance_ms: 80,
+                    interval_secs: 300,
+                },
+                subscription_ids: vec![],
+                keyword_filter: None,
+            },
+            StrategyChannel {
+                id: "c2".to_string(),
+                name: "C2".to_string(),
+                enabled: true,
+                channel_kind: ChannelKind::StandalonePort {
+                    port: 17895,
+                    listen_policy: None,
+                },
+                strategy: ChannelStrategy::QuotaFirst {
+                    min_remaining_gb: 10.0,
+                },
+                subscription_ids: vec![],
+                keyword_filter: None,
+            },
+        ];
+
+        let err = generate_mihomo_config(
+            &pool,
+            &dup_channels,
+            &[],
+            17890,
+            ListenPolicy::LoopbackOnly,
+            19090,
+            "secret-123",
+        )
+        .expect_err("should reject duplicate standalone ports");
+        assert_eq!(err, ConfigGenError::DuplicatePort(17895));
+
+        // Case 2: Standalone channel collides with main_port
+        let collide_main = vec![StrategyChannel {
+            id: "c1".to_string(),
+            name: "C1".to_string(),
+            enabled: true,
+            channel_kind: ChannelKind::StandalonePort {
+                port: 17890,
+                listen_policy: None,
+            },
+            strategy: ChannelStrategy::Fastest {
+                tolerance_ms: 80,
+                interval_secs: 300,
+            },
+            subscription_ids: vec![],
+            keyword_filter: None,
+        }];
+
+        let err2 = generate_mihomo_config(
+            &pool,
+            &collide_main,
+            &[],
+            17890,
+            ListenPolicy::LoopbackOnly,
+            19090,
+            "secret-123",
+        )
+        .expect_err("should reject standalone port colliding with main_port");
+        assert_eq!(err2, ConfigGenError::DuplicatePort(17890));
+
+        // Case 3: Controller port collides with main_port
+        let err3 = generate_mihomo_config(
+            &pool,
+            &[],
+            &[],
+            17890,
+            ListenPolicy::LoopbackOnly,
+            17890,
+            "secret-123",
+        )
+        .expect_err("should reject controller port colliding with main_port");
+        assert_eq!(err3, ConfigGenError::DuplicatePort(17890));
+
+        // Case 4: Empty secret is rejected
+        let err4 = generate_mihomo_config(
+            &pool,
+            &[],
+            &[],
+            17890,
+            ListenPolicy::LoopbackOnly,
+            19090,
+            "   ",
+        )
+        .expect_err("should reject empty secret");
+        assert_eq!(err4, ConfigGenError::EmptySecret);
+    }
+
+    #[test]
+    fn test_config_gen_loopback_defaults_and_empty_channels_match_direct() {
+        let pool = build_unified_node_pool(&[]);
+        let yaml_str = generate_mihomo_config(
+            &pool,
+            &[],
+            &[],
+            17890,
+            ListenPolicy::LoopbackOnly,
+            19090,
+            "secret-abc",
+        )
+        .expect("should generate minimal config");
+
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml_str).unwrap();
+        assert_eq!(parsed["bind-address"].as_str(), Some("127.0.0.1"));
+        assert_eq!(parsed["allow-lan"].as_bool(), Some(false));
+        assert!(parsed.get("listeners").is_none());
+        let rules: Vec<&str> = parsed["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(rules, vec!["MATCH,DIRECT"]);
+    }
+}
