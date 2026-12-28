@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -168,12 +169,15 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+static UNIQUE_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
+
 pub fn unique_id(prefix: &str) -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    format!("{prefix}_{nanos:x}")
+    let seq = UNIQUE_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}_{nanos:x}_{seq:x}")
 }
 
 #[cfg(feature = "core-mihomo")]
@@ -555,36 +559,71 @@ impl AppState {
     }
 
     pub async fn save_settings(&self, settings: AppSettings) -> Result<AppStateSnapshot, String> {
-        let (need_rebind, new_policy, new_port) = {
-            let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
-            let changed = state.settings.pac_port != settings.pac_port
-                || state.settings.pac_listen_policy != settings.pac_listen_policy;
-            state.settings = settings;
-            self.storage.save(&state).map_err(|e| e.to_string())?;
-            (
-                changed,
-                state.settings.pac_listen_policy.clone(),
-                state.settings.pac_port,
-            )
-        };
+        let old_settings = self.persisted_clone().settings;
+        let need_pac_rebind = old_settings.pac_port != settings.pac_port
+            || old_settings.pac_listen_policy != settings.pac_listen_policy;
+        #[cfg(feature = "core-mihomo")]
+        let need_mihomo_reload = old_settings.main_proxy_port != settings.main_proxy_port
+            || old_settings.main_proxy_listen_policy != settings.main_proxy_listen_policy;
 
-        if need_rebind {
-            {
+        if need_pac_rebind {
+            let old_actual_port = {
                 let mut guard = self.pac_server.lock().unwrap_or_else(|p| p.into_inner());
+                let prev_port = guard
+                    .as_ref()
+                    .map(|h| h.port())
+                    .unwrap_or(old_settings.pac_port);
                 if let Some(old) = guard.take() {
                     old.shutdown();
                 }
-            }
-            let new_handle = PacServer::start(new_policy, new_port, self.pac_state.clone())
-                .await
-                .map_err(|e| e.to_string())?;
+                prev_port
+            };
+
+            match PacServer::start(
+                settings.pac_listen_policy.clone(),
+                settings.pac_port,
+                self.pac_state.clone(),
+            )
+            .await
             {
-                let mut guard = self.pac_server.lock().unwrap_or_else(|p| p.into_inner());
-                *guard = Some(new_handle);
+                Ok(new_handle) => {
+                    let mut guard = self.pac_server.lock().unwrap_or_else(|p| p.into_inner());
+                    *guard = Some(new_handle);
+                }
+                Err(bind_err) => {
+                    // Roll back: restart PAC server on previous policy & port without persisting broken settings
+                    if let Ok(restored) = PacServer::start(
+                        old_settings.pac_listen_policy.clone(),
+                        old_actual_port,
+                        self.pac_state.clone(),
+                    )
+                    .await
+                    {
+                        let mut guard = self.pac_server.lock().unwrap_or_else(|p| p.into_inner());
+                        *guard = Some(restored);
+                    }
+                    return Err(bind_err.to_string());
+                }
+            }
+        }
+
+        {
+            let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+            let prev = state.settings.clone();
+            state.settings = settings;
+            if let Err(err) = self.storage.save(&state) {
+                state.settings = prev;
+                return Err(err.to_string());
             }
         }
 
         self.reconcile_pac_and_sysproxy();
+
+        #[cfg(feature = "core-mihomo")]
+        if need_mihomo_reload {
+            self.reload_mihomo_if_running().await?;
+        }
+
         Ok(self.snapshot())
     }
 
@@ -651,16 +690,23 @@ impl AppState {
 
         {
             let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
-            if self.presets.iter().any(|p| p.id == group_id) {
+            if let Some(base_preset) = self.presets.iter().find(|p| p.id == group_id) {
                 let overlay = state
                     .preset_overlay
                     .groups
                     .entry(group_id.clone())
                     .or_default();
-                let existing_patterns: HashSet<String> = overlay
-                    .added_rules
+                let existing_patterns: HashSet<String> = base_preset
+                    .rules
                     .iter()
-                    .map(|r| r.pattern.to_ascii_lowercase())
+                    .chain(overlay.added_rules.iter())
+                    .map(|r| {
+                        r.pattern
+                            .trim()
+                            .trim_start_matches("*.")
+                            .trim_start_matches('.')
+                            .to_ascii_lowercase()
+                    })
                     .collect();
                 for (idx, domain) in unique_domains.into_iter().enumerate() {
                     if !existing_patterns.contains(&domain) {
@@ -1179,6 +1225,97 @@ mod tests {
 
         // Idempotent cleanup
         state.shutdown_cleanup();
+        state.shutdown_cleanup();
+        let _ = std::fs::remove_dir_all(tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_save_settings_rolls_back_pac_server_and_settings_on_bind_failure() {
+        let (state, tmp_dir) = create_test_state("rebind_rollback").await;
+        let data_dir = tmp_dir.join("data");
+
+        let before = state.snapshot();
+        assert!(before.pac_port > 0);
+        let original_settings = before.state.settings.clone();
+
+        // Attempt to bind to TEST-NET-1 (192.0.2.1), which is non-local and unbindable
+        let mut bad_settings = original_settings.clone();
+        bad_settings.pac_listen_policy =
+            ListenPolicy::Custom(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)));
+
+        let err = state
+            .save_settings(bad_settings)
+            .await
+            .expect_err("binding to unbindable IP must fail");
+        assert!(
+            err.to_ascii_lowercase().contains("bind")
+                || err.to_ascii_lowercase().contains("address")
+                || err.to_ascii_lowercase().contains("assign"),
+            "unexpected error: {err}"
+        );
+
+        // Verify in-memory settings, persisted state.json, and live PacServer were all preserved
+        let after = state.snapshot();
+        assert_eq!(after.state.settings, original_settings);
+        assert!(
+            state.pac_server.lock().unwrap().is_some(),
+            "PAC server handle must be restored after bind failure"
+        );
+        assert!(after.pac_port > 0);
+
+        let on_disk = Storage::load(&data_dir).expect("reload state.json");
+        assert_eq!(on_disk.settings, original_settings);
+
+        state.shutdown_cleanup();
+        let _ = std::fs::remove_dir_all(tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_apply_discovery_suggestions_deduplicates_against_base_preset_rules() {
+        let (state, tmp_dir) = create_test_state("preset_dedup").await;
+
+        let base_gh = state
+            .presets
+            .iter()
+            .find(|p| p.id == "preset_github")
+            .expect("preset_github must exist");
+        let existing_base_pattern = base_gh.rules[0].pattern.clone();
+
+        let snap = state
+            .apply_discovery_suggestions(
+                "preset_github".to_string(),
+                None,
+                None,
+                vec![
+                    existing_base_pattern.clone(),
+                    format!("*.{existing_base_pattern}"),
+                    "fresh-discovered.github-example.com".to_string(),
+                ],
+                true,
+            )
+            .expect("apply_discovery_suggestions on preset should succeed");
+
+        let overlay = snap
+            .state
+            .preset_overlay
+            .groups
+            .get("preset_github")
+            .expect("preset_github overlay should exist");
+        assert_eq!(
+            overlay.added_rules.len(),
+            1,
+            "base preset rule must not be duplicated into overlay.added_rules"
+        );
+        assert_eq!(
+            overlay.added_rules[0].pattern,
+            "fresh-discovered.github-example.com"
+        );
+
+        // Consecutive unique_id calls must never collide
+        let id1 = unique_id("disc");
+        let id2 = unique_id("disc");
+        assert_ne!(id1, id2);
+
         state.shutdown_cleanup();
         let _ = std::fs::remove_dir_all(tmp_dir);
     }
