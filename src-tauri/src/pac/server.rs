@@ -98,28 +98,67 @@ impl SharedPacState {
     }
 }
 
-/// Extracts the host portion from an HTTP `Host` header (stripping `:port`).
+/// Validates that a host string is either a valid IP literal (with optional `[...]` for IPv6)
+/// or a valid RFC-1123 hostname (preventing JS injection via crafted `Host` headers).
+fn is_valid_pac_proxy_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+
+    if host.starts_with('[') && host.ends_with(']') {
+        let inner = &host[1..host.len() - 1];
+        return inner.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+
+    if host.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+
+    // RFC-1123 hostname: dot-separated labels of 1..=63 ASCII alphanumerics or '-',
+    // not starting or ending with '-'.
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+/// Extracts and validates the host portion from an HTTP `Host` header (stripping `:port`).
 fn extract_request_host(host_header: &str) -> Option<String> {
     let trimmed = host_header.trim();
     if trimmed.is_empty() {
         return None;
     }
 
-    if trimmed.starts_with('[') {
+    let candidate = if trimmed.starts_with('[') {
         let end = trimmed.find(']')?;
-        let bracketed = &trimmed[..=end];
-        return Some(bracketed.to_string());
-    }
-
-    let host = match trimmed.rsplit_once(':') {
-        Some((h, port_str)) if !h.is_empty() && port_str.chars().all(|c| c.is_ascii_digit()) => h,
-        _ => trimmed,
+        let rest = &trimmed[end + 1..];
+        if !rest.is_empty() {
+            let port_str = rest.strip_prefix(':')?;
+            if port_str.is_empty() || !port_str.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+        }
+        &trimmed[..=end]
+    } else {
+        match trimmed.rsplit_once(':') {
+            Some((h, port_str))
+                if !h.is_empty()
+                    && !port_str.is_empty()
+                    && port_str.chars().all(|c| c.is_ascii_digit()) =>
+            {
+                h
+            }
+            _ => trimmed,
+        }
     };
 
-    if host.is_empty() {
-        None
+    if is_valid_pac_proxy_host(candidate) {
+        Some(candidate.to_string())
     } else {
-        Some(host.to_string())
+        None
     }
 }
 
@@ -418,6 +457,58 @@ mod tests {
         assert!(handle.url().ends_with("?rev=2"));
 
         drop(occupied);
+        handle.shutdown();
+    }
+
+    #[tokio::test]
+    async fn test_pac_server_rejects_malicious_host_header_injection() {
+        // Direct unit tests for malicious Host header values
+        let base_script = "function FindProxyForURL(u,h){ return \"PROXY 127.0.0.1:17890\"; }";
+        for malicious in [
+            "evil.com\"; alert(1); //:17888",
+            "evil.com/path:17888",
+            "evil.com;DIRECT:17888",
+            "evil host:17888",
+            "-bad.example.com:17888",
+            "[::1;alert(1)]:17888",
+        ] {
+            let rewritten = rewrite_pac_for_request_host(base_script, Some(malicious));
+            assert_eq!(
+                rewritten, base_script,
+                "Malicious Host header `{}` must not be interpolated",
+                malicious
+            );
+        }
+
+        // Valid IPv6 LAN Host header should still be accepted
+        let ipv6_rewritten = rewrite_pac_for_request_host(base_script, Some("[fd00::10]:17888"));
+        assert!(ipv6_rewritten.contains("PROXY [fd00::10]:17890"));
+
+        // HTTP integration test with invalid Host header
+        let state = SharedPacState::new(sample_input());
+        let handle = PacServer::start(ListenPolicy::LoopbackOnly, 0, state)
+            .await
+            .expect("PAC server should start");
+        let port = handle.port();
+
+        let mut stream = TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("should connect to PAC server");
+        let req = "GET /proxy.pac HTTP/1.1\r\nHost: evil.com\";alert(1);//:17888\r\nConnection: close\r\n\r\n";
+        stream.write_all(req.as_bytes()).await.unwrap();
+
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).await.unwrap();
+        assert!(
+            !resp.contains("alert(1)"),
+            "Injected payload must never appear in PAC response: {}",
+            resp
+        );
+        // Either HTTP 400 from hyper or 200 with safe unrewritten 127.0.0.1
+        if resp.starts_with("HTTP/1.1 200") {
+            assert!(resp.contains("PROXY 127.0.0.1:17890"));
+        }
+
         handle.shutdown();
     }
 }

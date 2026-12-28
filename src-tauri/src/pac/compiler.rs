@@ -3,8 +3,9 @@ use crate::model::{
     RuleType,
 };
 use ipnet::IpNet;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,11 +189,13 @@ pub(crate) struct CompiledRuleSet {
 
 pub(crate) fn collect_compiled_rules(input: &PacCompileInput) -> CompiledRuleSet {
     let mut direct_exact = Vec::new();
+    let mut seen_direct_exact = HashSet::new();
     let mut direct_suffix = Vec::new();
     let mut direct_cidrs = Vec::new();
     let mut direct_url_patterns = Vec::new();
 
     let mut proxy_exact = Vec::new();
+    let mut seen_proxy_exact = HashSet::new();
     let mut proxy_suffix = Vec::new();
     let mut proxy_cidrs = Vec::new();
     let mut proxy_url_patterns = Vec::new();
@@ -209,7 +212,7 @@ pub(crate) fn collect_compiled_rules(input: &PacCompileInput) -> CompiledRuleSet
             match (rule.action, rule.rule_type) {
                 (RuleAction::Direct, RuleType::DomainExact) => {
                     let domain = normalize_domain(&rule.pattern);
-                    if !domain.is_empty() {
+                    if !domain.is_empty() && seen_direct_exact.insert(domain.clone()) {
                         direct_exact.push((domain, rule.id.clone()));
                     }
                 }
@@ -227,13 +230,15 @@ pub(crate) fn collect_compiled_rules(input: &PacCompileInput) -> CompiledRuleSet
                 (RuleAction::Direct, RuleType::UrlPattern) => {
                     let trimmed = rule.pattern.trim();
                     if !trimmed.is_empty() {
-                        direct_url_patterns
-                            .push((url_pattern_to_regex_source(trimmed), rule.id.clone()));
+                        let regex_src = url_pattern_to_regex_source(trimmed);
+                        if Regex::new(&regex_src).is_ok() {
+                            direct_url_patterns.push((regex_src, rule.id.clone()));
+                        }
                     }
                 }
                 (RuleAction::Proxy, RuleType::DomainExact) => {
                     let domain = normalize_domain(&rule.pattern);
-                    if !domain.is_empty() {
+                    if !domain.is_empty() && seen_proxy_exact.insert(domain.clone()) {
                         proxy_exact.push((domain, directive, rule.id.clone()));
                     }
                 }
@@ -251,11 +256,10 @@ pub(crate) fn collect_compiled_rules(input: &PacCompileInput) -> CompiledRuleSet
                 (RuleAction::Proxy, RuleType::UrlPattern) => {
                     let trimmed = rule.pattern.trim();
                     if !trimmed.is_empty() {
-                        proxy_url_patterns.push((
-                            url_pattern_to_regex_source(trimmed),
-                            directive,
-                            rule.id.clone(),
-                        ));
+                        let regex_src = url_pattern_to_regex_source(trimmed);
+                        if Regex::new(&regex_src).is_ok() {
+                            proxy_url_patterns.push((regex_src, directive, rule.id.clone()));
+                        }
                     }
                 }
             }
@@ -338,8 +342,10 @@ function isLanOrLoopback(h) {
   if (h.indexOf(".") === -1 && h.indexOf(":") === -1) {
     return true;
   }
-  if (h === "::1" || h === "::" || h.indexOf("fe80:") === 0 || h.indexOf("fc") === 0 || h.indexOf("fd") === 0) {
-    return true;
+  if (h.indexOf(":") !== -1) {
+    if (h === "::1" || h === "::" || /^fe[89ab][0-9a-f]:/.test(h) || /^f[cd][0-9a-f]{2}:/.test(h)) {
+      return true;
+    }
   }
   if (isIpv4Literal(h)) {
     var ip = ipv4ToInt(h);
@@ -786,5 +792,112 @@ mod tests {
             full_script.contains("PROXY 127.0.0.1:17999; DIRECT"),
             "FullDirect mode must route non-LAN traffic to observer port"
         );
+    }
+
+    #[test]
+    fn test_pac_compiler_ipv6_ula_does_not_misclassify_fc_fd_domains() {
+        let input = PacCompileInput {
+            proxy_mode: ProxyMode::Whitelist,
+            default_target: default_target(),
+            targets: BTreeMap::new(),
+            groups: vec![AppGroup {
+                id: "grp_fc".to_string(),
+                name: "FC/FD Domains".to_string(),
+                category: "custom".to_string(),
+                icon: None,
+                enabled: true,
+                is_preset: false,
+                target_id: None,
+                rules: vec![
+                    rule("r_fc2", RuleType::DomainSuffix, "fc2.com", RuleAction::Proxy, None),
+                    rule("r_fdic", RuleType::DomainSuffix, "fdic.gov", RuleAction::Proxy, None),
+                ],
+            }],
+            diagnostic: None,
+        };
+
+        let script = compile_pac(&input);
+        // IPv6 ULA / link-local checks must be gated behind colon check
+        assert!(script.contains("if (h.indexOf(\":\") !== -1)"));
+        assert!(!script.contains("h.indexOf(\"fc\") === 0"));
+        assert!(!script.contains("h.indexOf(\"fd\") === 0"));
+
+        // Rust-side LAN/loopback check & evaluator must not misclassify fc2.com or fdic.gov
+        assert!(!is_lan_or_loopback_host("fc2.com"));
+        assert!(!is_lan_or_loopback_host("fdic.gov"));
+        assert!(is_lan_or_loopback_host("fd00::1"));
+        assert!(is_lan_or_loopback_host("fc00::1"));
+        assert!(is_lan_or_loopback_host("fe80::1"));
+
+        let res_fc2 = crate::pac::evaluator::evaluate_url(&input, "https://fc2.com/");
+        assert_eq!(res_fc2.decision, "PROXY 127.0.0.1:17890");
+        assert_eq!(res_fc2.matched_rule.as_deref(), Some("r_fc2"));
+
+        let res_fdic = crate::pac::evaluator::evaluate_url(&input, "https://fdic.gov/");
+        assert_eq!(res_fdic.decision, "PROXY 127.0.0.1:17890");
+        assert_eq!(res_fdic.matched_rule.as_deref(), Some("r_fdic"));
+    }
+
+    #[test]
+    fn test_pac_compiler_skips_invalid_url_pattern_regex() {
+        let input = PacCompileInput {
+            proxy_mode: ProxyMode::Whitelist,
+            default_target: default_target(),
+            targets: BTreeMap::new(),
+            groups: vec![AppGroup {
+                id: "grp_bad_regex".to_string(),
+                name: "Bad Regex".to_string(),
+                category: "custom".to_string(),
+                icon: None,
+                enabled: true,
+                is_preset: false,
+                target_id: None,
+                rules: vec![
+                    rule("r_bad_proxy", RuleType::UrlPattern, "/[unclosed/", RuleAction::Proxy, None),
+                    rule("r_bad_direct", RuleType::UrlPattern, "/(unclosed/", RuleAction::Direct, None),
+                ],
+            }],
+            diagnostic: None,
+        };
+
+        let script = compile_pac(&input);
+        assert!(
+            !script.contains("new RegExp"),
+            "Malformed /regex/ rules must be skipped and not emitted into PAC"
+        );
+    }
+
+    #[test]
+    fn test_pac_compiler_deduplicates_exact_domains_first_match_wins() {
+        let mut targets = BTreeMap::new();
+        targets.insert("us_fixed".to_string(), us_target());
+
+        let input = PacCompileInput {
+            proxy_mode: ProxyMode::Whitelist,
+            default_target: default_target(),
+            targets,
+            groups: vec![AppGroup {
+                id: "grp_dup".to_string(),
+                name: "Dup".to_string(),
+                category: "custom".to_string(),
+                icon: None,
+                enabled: true,
+                is_preset: false,
+                target_id: None,
+                rules: vec![
+                    rule("r_first", RuleType::DomainExact, "dup.example.com", RuleAction::Proxy, Some("us_fixed")),
+                    rule("r_second", RuleType::DomainExact, "DUP.EXAMPLE.COM", RuleAction::Proxy, None),
+                ],
+            }],
+            diagnostic: None,
+        };
+
+        let script = compile_pac(&input);
+        assert!(script.contains("\"dup.example.com\": \"PROXY 127.0.0.1:17891\""));
+        assert!(!script.contains("\"dup.example.com\": \"PROXY 127.0.0.1:17890\""));
+
+        let eval = crate::pac::evaluator::evaluate_url(&input, "https://dup.example.com/");
+        assert_eq!(eval.decision, "PROXY 127.0.0.1:17891");
+        assert_eq!(eval.matched_rule.as_deref(), Some("r_first"));
     }
 }
