@@ -8,8 +8,8 @@
         "title": "MeiRoute",
         "width": 1120,
         "height": 760,
-        "minWidth": 900,
-        "minHeight": 620
+        "minWidth": 560,
+        "minHeight": 440
       }
     ]
   },

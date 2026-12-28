@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "sync:index": "node scripts/sync-agent-index.mjs",
+    "release": "node scripts/release.mjs",
     "tauri": "tauri",
     "dev:lite": "tauri dev",
     "dev:full": "tauri dev --config src-tauri/tauri.full.conf.json --features core-mihomo",
