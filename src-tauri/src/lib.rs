@@ -1,12 +1,34 @@
+pub mod commands;
 #[cfg(feature = "core-mihomo")]
 pub mod core_mihomo;
 pub mod discovery;
 pub mod model;
 pub mod pac;
+pub mod state;
 pub mod storage;
 pub mod sysproxy;
 
+use crate::model::ProxyMode;
+use crate::state::AppState;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
+
+#[cfg(feature = "core-mihomo")]
+const PRODUCT_NAME: &str = "MeiRoute";
+#[cfg(not(feature = "core-mihomo"))]
+const PRODUCT_NAME: &str = "Mei PAC";
+
+const TRAY_ID: &str = "mei-pac-tray";
+const MENU_MODE_SMART: &str = "mode_smart";
+const MENU_MODE_GLOBAL: &str = "mode_global";
+const MENU_MODE_DIRECT: &str = "mode_direct";
+const MENU_AUTOSTART: &str = "autostart";
+const MENU_SHOW_WINDOW: &str = "show_window";
+const MENU_SAFE_QUIT: &str = "safe_quit";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppCapabilities {
@@ -35,12 +57,205 @@ fn get_app_capabilities() -> AppCapabilities {
     build_app_capabilities()
 }
 
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn setup_tray(app: &AppHandle, app_state: Arc<AppState>) -> tauri::Result<()> {
+    let autostart_checked = app_state.persisted_clone().settings.autostart;
+
+    let item_smart = MenuItem::with_id(app, MENU_MODE_SMART, "智能连接", true, None::<&str>)?;
+    let item_global = MenuItem::with_id(app, MENU_MODE_GLOBAL, "全局代理", true, None::<&str>)?;
+    let item_direct = MenuItem::with_id(app, MENU_MODE_DIRECT, "直连暂停", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let item_autostart = CheckMenuItem::with_id(
+        app,
+        MENU_AUTOSTART,
+        "开机自启动",
+        true,
+        autostart_checked,
+        None::<&str>,
+    )?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let item_show = MenuItem::with_id(app, MENU_SHOW_WINDOW, "打开主窗口", true, None::<&str>)?;
+    let item_quit = MenuItem::with_id(app, MENU_SAFE_QUIT, "安全退出", true, None::<&str>)?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &item_smart,
+            &item_global,
+            &item_direct,
+            &sep1,
+            &item_autostart,
+            &sep2,
+            &item_show,
+            &item_quit,
+        ],
+    )?;
+
+    let autostart_item_for_cb = item_autostart.clone();
+    let state_for_menu = Arc::clone(&app_state);
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .menu(&menu)
+        .tooltip(PRODUCT_NAME)
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        })
+        .on_menu_event(move |app, event| match event.id().as_ref() {
+            MENU_MODE_SMART => {
+                let _ = state_for_menu.set_proxy_mode(ProxyMode::Whitelist);
+            }
+            MENU_MODE_GLOBAL => {
+                let _ = state_for_menu.set_proxy_mode(ProxyMode::Global);
+            }
+            MENU_MODE_DIRECT => {
+                let _ = state_for_menu.set_proxy_mode(ProxyMode::Direct);
+            }
+            MENU_AUTOSTART => {
+                let next = !state_for_menu.persisted_clone().settings.autostart;
+                if state_for_menu.toggle_autostart(next).is_ok() {
+                    let _ = autostart_item_for_cb.set_checked(next);
+                }
+            }
+            MENU_SHOW_WINDOW => {
+                show_main_window(app);
+            }
+            MENU_SAFE_QUIT => {
+                state_for_menu.shutdown_cleanup();
+                app.exit(0);
+            }
+            _ => {}
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+
+    let _tray = builder.build(app)?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![get_app_capabilities])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+    let builder = tauri::Builder::default()
+        .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| PathBuf::from("./mei-pac-data"));
+            let log_dir = app
+                .path()
+                .app_log_dir()
+                .unwrap_or_else(|_| data_dir.join("logs"));
+
+            let app_state = tauri::async_runtime::block_on(AppState::initialize(data_dir, log_dir))
+                .map_err(|e| std::io::Error::other(e))?;
+
+            let silent_start = app_state.persisted_clone().settings.silent_start;
+            app.manage(Arc::clone(&app_state));
+
+            setup_tray(app.handle(), Arc::clone(&app_state))?;
+
+            if silent_start {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        });
+
+    #[cfg(feature = "core-mihomo")]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        get_app_capabilities,
+        commands::pac_cmds::get_state,
+        commands::pac_cmds::set_proxy_mode,
+        commands::pac_cmds::set_sysproxy_enabled,
+        commands::pac_cmds::save_app_group,
+        commands::pac_cmds::delete_custom_group,
+        commands::pac_cmds::toggle_group_enabled,
+        commands::pac_cmds::quick_add_rule,
+        commands::pac_cmds::save_external_ports,
+        commands::pac_cmds::save_settings,
+        commands::pac_cmds::preview_pac,
+        commands::pac_cmds::evaluate_pac_url,
+        commands::pac_cmds::export_config_json,
+        commands::pac_cmds::import_config_json,
+        commands::pac_cmds::check_sysproxy_conflict,
+        commands::pac_cmds::get_log_dir_path,
+        commands::discovery_cmds::start_discovery,
+        commands::discovery_cmds::stop_discovery_and_probe,
+        commands::discovery_cmds::get_discovery_status,
+        commands::discovery_cmds::apply_discovery_suggestions,
+        commands::core_cmds::list_subscriptions,
+        commands::core_cmds::add_subscription_url,
+        commands::core_cmds::import_subscription_yaml,
+        commands::core_cmds::refresh_subscription,
+        commands::core_cmds::delete_subscription,
+        commands::core_cmds::set_subscription_manual_quota,
+        commands::core_cmds::get_unified_nodes,
+        commands::core_cmds::save_strategy_channels,
+        commands::core_cmds::get_channel_statuses,
+        commands::core_cmds::trigger_strategy_evaluation,
+        commands::core_cmds::get_mihomo_status,
+    ]);
+
+    #[cfg(not(feature = "core-mihomo"))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        get_app_capabilities,
+        commands::pac_cmds::get_state,
+        commands::pac_cmds::set_proxy_mode,
+        commands::pac_cmds::set_sysproxy_enabled,
+        commands::pac_cmds::save_app_group,
+        commands::pac_cmds::delete_custom_group,
+        commands::pac_cmds::toggle_group_enabled,
+        commands::pac_cmds::quick_add_rule,
+        commands::pac_cmds::save_external_ports,
+        commands::pac_cmds::save_settings,
+        commands::pac_cmds::preview_pac,
+        commands::pac_cmds::evaluate_pac_url,
+        commands::pac_cmds::export_config_json,
+        commands::pac_cmds::import_config_json,
+        commands::pac_cmds::check_sysproxy_conflict,
+        commands::pac_cmds::get_log_dir_path,
+        commands::discovery_cmds::start_discovery,
+        commands::discovery_cmds::stop_discovery_and_probe,
+        commands::discovery_cmds::get_discovery_status,
+        commands::discovery_cmds::apply_discovery_suggestions,
+    ]);
+
+    let app = builder
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| match event {
+        RunEvent::ExitRequested { .. } | RunEvent::Exit => {
+            if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
+                state.shutdown_cleanup();
+            }
+        }
+        _ => {}
+    });
 }
 
 #[cfg(test)]

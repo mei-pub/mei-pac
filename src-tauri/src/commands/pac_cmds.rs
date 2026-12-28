@@ -1,0 +1,121 @@
+use crate::model::{
+    AppGroup, AppSettings, ExternalPortConfig, ProxyMode, RuleAction, RuleType,
+};
+use crate::pac::{evaluate_url, PacEvalResult};
+use crate::state::{AppState, AppStateSnapshot};
+use crate::sysproxy::ManualProxyConflict;
+use std::sync::Arc;
+use tauri::State;
+
+#[tauri::command]
+pub fn get_state(state: State<'_, Arc<AppState>>) -> Result<AppStateSnapshot, String> {
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+pub fn set_proxy_mode(
+    state: State<'_, Arc<AppState>>,
+    mode: ProxyMode,
+) -> Result<AppStateSnapshot, String> {
+    state.set_proxy_mode(mode)
+}
+
+#[tauri::command]
+pub fn set_sysproxy_enabled(
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<AppStateSnapshot, String> {
+    state.set_sysproxy_enabled(enabled)
+}
+
+#[tauri::command]
+pub fn save_app_group(
+    state: State<'_, Arc<AppState>>,
+    group: AppGroup,
+) -> Result<AppStateSnapshot, String> {
+    state.save_app_group(group)
+}
+
+#[tauri::command]
+pub fn delete_custom_group(
+    state: State<'_, Arc<AppState>>,
+    group_id: String,
+) -> Result<AppStateSnapshot, String> {
+    state.delete_custom_group(&group_id)
+}
+
+#[tauri::command]
+pub fn toggle_group_enabled(
+    state: State<'_, Arc<AppState>>,
+    group_id: String,
+    enabled: bool,
+) -> Result<AppStateSnapshot, String> {
+    state.toggle_group_enabled(&group_id, enabled)
+}
+
+#[tauri::command]
+pub fn quick_add_rule(
+    state: State<'_, Arc<AppState>>,
+    group_id: String,
+    rule_type: RuleType,
+    value: String,
+    action: RuleAction,
+    target_id: Option<String>,
+) -> Result<AppStateSnapshot, String> {
+    state.quick_add_rule(&group_id, rule_type, value, action, target_id)
+}
+
+#[tauri::command]
+pub fn save_external_ports(
+    state: State<'_, Arc<AppState>>,
+    ports: Vec<ExternalPortConfig>,
+) -> Result<AppStateSnapshot, String> {
+    state.save_external_ports(ports)
+}
+
+#[tauri::command]
+pub async fn save_settings(
+    state: State<'_, Arc<AppState>>,
+    settings: AppSettings,
+) -> Result<AppStateSnapshot, String> {
+    state.save_settings(settings).await
+}
+
+#[tauri::command]
+pub fn preview_pac(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    Ok(state.pac_state.compiled_script())
+}
+
+#[tauri::command]
+pub fn evaluate_pac_url(
+    state: State<'_, Arc<AppState>>,
+    raw_url: String,
+) -> Result<PacEvalResult, String> {
+    let input = state.current_pac_compile_input();
+    Ok(evaluate_url(&input, &raw_url))
+}
+
+#[tauri::command]
+pub fn export_config_json(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    state.export_config_json()
+}
+
+#[tauri::command]
+pub fn import_config_json(
+    state: State<'_, Arc<AppState>>,
+    json: String,
+) -> Result<AppStateSnapshot, String> {
+    state.import_config_json(&json)
+}
+
+#[tauri::command]
+pub fn check_sysproxy_conflict(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<ManualProxyConflict>, String> {
+    state.check_sysproxy_conflict()
+}
+
+#[tauri::command]
+pub fn get_log_dir_path(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    Ok(state.log_dir.to_string_lossy().to_string())
+}

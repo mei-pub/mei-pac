@@ -1,0 +1,1218 @@
+use crate::discovery::{
+    DiscoverySessionHandle, ProbeSuggestion, WildcardSuggestion,
+};
+use crate::model::{
+    AppGroup, AppSettings, DiscoveryMode, ExternalPortConfig, PersistedState, PresetGroup,
+    ProxyMode, ProxyProtocol, RuleAction, RuleItem, RuleSource, RuleType,
+};
+use crate::pac::{
+    DiagnosticState, PacCompileInput, PacServer, PacServerHandle, ProxyTarget, SharedPacState,
+};
+use crate::storage::{
+    export_bundle, import_bundle, load_bundled_presets, merge_presets_with_overlay, Storage,
+};
+use crate::sysproxy::{
+    ManualProxyConflict, PlatformSysProxyDriver, SysProxyManager, SysProxyStatus,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(feature = "core-mihomo")]
+use crate::core_mihomo::{
+    build_unified_node_pool, generate_controller_secret, generate_mihomo_config,
+    ChannelRuntimeStatus, MihomoController, StrategyScheduler, SubscriptionRecord,
+    SubscriptionUserinfo, UnifiedNodePool,
+};
+#[cfg(feature = "core-mihomo")]
+use crate::model::ChannelKind;
+#[cfg(feature = "core-mihomo")]
+use std::collections::HashMap;
+
+#[cfg(feature = "core-mihomo")]
+const SUBSCRIPTIONS_FILE_NAME: &str = "subscriptions.json";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveryStatus {
+    pub active: bool,
+    pub mode: DiscoveryMode,
+    pub started_at_ms: Option<u64>,
+    pub timeout_secs: u64,
+    pub remaining_secs: u64,
+    pub observer_port: Option<u16>,
+    pub captured_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveryProbeResult {
+    pub mode: DiscoveryMode,
+    pub captured_count: usize,
+    pub suggestions: Vec<ProbeSuggestion>,
+    pub wildcard_suggestions: Vec<WildcardSuggestion>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppStateSnapshot {
+    pub state: PersistedState,
+    pub groups: Vec<AppGroup>,
+    pub pac_url: String,
+    pub pac_port: u16,
+    pub pac_revision: u64,
+    pub sysproxy_status: SysProxyStatus,
+    pub manual_proxy_conflict: Option<ManualProxyConflict>,
+    pub discovery_status: DiscoveryStatus,
+}
+
+#[cfg(feature = "core-mihomo")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubscriptionSummaryWithRaw {
+    pub id: String,
+    pub name: String,
+    pub url: Option<String>,
+    pub enabled: bool,
+    pub node_count: usize,
+    pub provider_count: usize,
+    pub userinfo: Option<SubscriptionUserinfo>,
+    pub manual_quota_gb: Option<f64>,
+    pub remaining_gb: Option<f64>,
+    pub last_updated: Option<u64>,
+}
+
+#[cfg(feature = "core-mihomo")]
+impl SubscriptionSummaryWithRaw {
+    pub fn from_record(rec: &SubscriptionRecord) -> Self {
+        Self {
+            id: rec.id.clone(),
+            name: rec.name.clone(),
+            url: rec.url.clone(),
+            enabled: rec.enabled,
+            node_count: rec.proxies.len(),
+            provider_count: rec.proxy_providers.len(),
+            userinfo: rec.userinfo.clone(),
+            manual_quota_gb: rec.manual_quota_gb,
+            remaining_gb: rec.effective_remaining_gb(),
+            last_updated: rec.last_updated,
+        }
+    }
+}
+
+#[cfg(feature = "core-mihomo")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnifiedNodeInfo {
+    pub namespaced_name: String,
+    pub subscription_id: String,
+    pub subscription_name: String,
+    pub original_name: String,
+    pub node_type: String,
+    pub delay_ms: Option<u32>,
+}
+
+#[cfg(feature = "core-mihomo")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MihomoRuntimeStatus {
+    pub running: bool,
+    pub controller_port: Option<u16>,
+    pub main_proxy_port: u16,
+    pub active_channels: usize,
+    pub total_nodes: usize,
+    pub last_error: Option<String>,
+}
+
+#[cfg(feature = "core-mihomo")]
+pub struct MihomoRuntimeState {
+    pub subscriptions: StdRwLock<Vec<SubscriptionRecord>>,
+    pub controller: StdMutex<Option<Arc<MihomoController>>>,
+    pub scheduler: StdMutex<Option<Arc<StrategyScheduler>>>,
+    pub controller_port: StdRwLock<Option<u16>>,
+    pub controller_secret: String,
+    pub last_error: StdRwLock<Option<String>>,
+    pub node_delays: StdRwLock<HashMap<String, u32>>,
+}
+
+#[cfg(feature = "core-mihomo")]
+impl MihomoRuntimeState {
+    fn new(subscriptions: Vec<SubscriptionRecord>) -> Self {
+        Self {
+            subscriptions: StdRwLock::new(subscriptions),
+            controller: StdMutex::new(None),
+            scheduler: StdMutex::new(None),
+            controller_port: StdRwLock::new(None),
+            controller_secret: generate_controller_secret(),
+            last_error: StdRwLock::new(None),
+            node_delays: StdRwLock::new(HashMap::new()),
+        }
+    }
+}
+
+pub struct AppState {
+    pub data_dir: PathBuf,
+    pub log_dir: PathBuf,
+    pub storage: Storage,
+    pub presets: Vec<PresetGroup>,
+    pub persisted: StdRwLock<PersistedState>,
+    pub pac_state: SharedPacState,
+    pub pac_server: StdMutex<Option<PacServerHandle>>,
+    pub sysproxy: StdMutex<SysProxyManager<PlatformSysProxyDriver>>,
+    pub discovery: StdMutex<Option<DiscoverySessionHandle>>,
+    #[cfg(feature = "core-mihomo")]
+    pub mihomo: MihomoRuntimeState,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn unique_id(prefix: &str) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{prefix}_{nanos:x}")
+}
+
+#[cfg(feature = "core-mihomo")]
+fn load_subscriptions(data_dir: &PathBuf) -> Vec<SubscriptionRecord> {
+    let path = data_dir.join(SUBSCRIPTIONS_FILE_NAME);
+    if !path.exists() {
+        return Vec::new();
+    }
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<SubscriptionRecord>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+#[cfg(feature = "core-mihomo")]
+fn save_subscriptions_to_disk(
+    data_dir: &PathBuf,
+    subs: &[SubscriptionRecord],
+) -> Result<(), String> {
+    std::fs::create_dir_all(data_dir).map_err(|e| format!("failed to create data dir: {e}"))?;
+    let target = data_dir.join(SUBSCRIPTIONS_FILE_NAME);
+    let tmp = data_dir.join(format!("{SUBSCRIPTIONS_FILE_NAME}.tmp"));
+    let json = serde_json::to_string_pretty(subs)
+        .map_err(|e| format!("failed to serialize subscriptions: {e}"))?;
+    std::fs::write(&tmp, json).map_err(|e| format!("failed to write subscriptions tmp: {e}"))?;
+    std::fs::rename(&tmp, &target).map_err(|e| format!("failed to persist subscriptions: {e}"))?;
+    Ok(())
+}
+
+impl AppState {
+    pub async fn initialize(data_dir: PathBuf, log_dir: PathBuf) -> Result<Arc<Self>, String> {
+        let _ = std::fs::create_dir_all(&data_dir);
+        let _ = std::fs::create_dir_all(&log_dir);
+
+        let storage = Storage::new(&data_dir);
+        let persisted = Storage::load(&data_dir).unwrap_or_default();
+        let presets = load_bundled_presets().map(|b| b.groups).unwrap_or_default();
+
+        let mut sysproxy_mgr = SysProxyManager::new_platform(data_dir.clone());
+        let _ = sysproxy_mgr.recover_if_crashed();
+
+        let initial_input = build_pac_compile_input(&presets, &persisted, None);
+        let pac_state = SharedPacState::new(initial_input);
+
+        let pac_handle = PacServer::start(
+            persisted.settings.pac_listen_policy.clone(),
+            persisted.settings.pac_port,
+            pac_state.clone(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+        #[cfg(feature = "core-mihomo")]
+        let mihomo = MihomoRuntimeState::new(load_subscriptions(&data_dir));
+
+        Ok(Arc::new(Self {
+            data_dir,
+            log_dir,
+            storage,
+            presets,
+            persisted: StdRwLock::new(persisted),
+            pac_state,
+            pac_server: StdMutex::new(Some(pac_handle)),
+            sysproxy: StdMutex::new(sysproxy_mgr),
+            discovery: StdMutex::new(None),
+            #[cfg(feature = "core-mihomo")]
+            mihomo,
+        }))
+    }
+
+    pub fn persisted_clone(&self) -> PersistedState {
+        self.persisted
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    pub fn merged_groups(&self, state: &PersistedState) -> Vec<AppGroup> {
+        let mut groups = merge_presets_with_overlay(&self.presets, &state.preset_overlay);
+        groups.extend(state.custom_groups.iter().cloned());
+        groups
+    }
+
+    pub fn current_diagnostic(&self) -> Option<DiagnosticState> {
+        let guard = self.discovery.lock().unwrap_or_else(|p| p.into_inner());
+        guard.as_ref().and_then(|handle| {
+            if handle.is_stopped() {
+                None
+            } else {
+                Some(DiagnosticState {
+                    mode: handle.mode(),
+                    observer_port: handle.observer_port(),
+                })
+            }
+        })
+    }
+
+    pub fn current_pac_compile_input(&self) -> PacCompileInput {
+        let state = self.persisted_clone();
+        let diag = self.current_diagnostic();
+        build_pac_compile_input(&self.presets, &state, diag)
+    }
+
+    pub fn active_proxy_addr(&self) -> SocketAddr {
+        let state = self.persisted_clone();
+        let target = resolve_default_target(&state);
+        if let Ok(ip) = target.host.parse::<IpAddr>() {
+            SocketAddr::new(ip, target.port)
+        } else {
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), target.port)
+        }
+    }
+
+    pub fn pac_url_and_port(&self) -> (String, u16) {
+        let guard = self.pac_server.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(handle) = guard.as_ref() {
+            (handle.url(), handle.port())
+        } else {
+            let state = self.persisted_clone();
+            let port = state.settings.pac_port;
+            let rev = self.pac_state.revision();
+            (format!("http://127.0.0.1:{port}/proxy.pac?rev={rev}"), port)
+        }
+    }
+
+    pub fn reconcile_pac_and_sysproxy(&self) {
+        let input = self.current_pac_compile_input();
+        let _rev = self.pac_state.update(input);
+        let (pac_url, _) = self.pac_url_and_port();
+        let mut sp = self.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = sp.refresh_pac_url(&pac_url);
+    }
+
+    pub fn discovery_status(&self) -> DiscoveryStatus {
+        let guard = self.discovery.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(handle) = guard.as_ref() {
+            let active = !handle.is_stopped();
+            let timeout_secs = handle.timeout().as_secs();
+            let started_at_ms = handle.started_at_ms();
+            let remaining_secs = if active {
+                let elapsed_secs = now_ms().saturating_sub(started_at_ms) / 1000;
+                timeout_secs.saturating_sub(elapsed_secs)
+            } else {
+                0
+            };
+            DiscoveryStatus {
+                active,
+                mode: handle.mode(),
+                started_at_ms: Some(started_at_ms),
+                timeout_secs,
+                remaining_secs,
+                observer_port: if active {
+                    Some(handle.observer_port())
+                } else {
+                    None
+                },
+                captured_count: handle.snapshot().len(),
+            }
+        } else {
+            let timeout_secs = self.persisted_clone().settings.discovery_timeout_secs;
+            DiscoveryStatus {
+                active: false,
+                mode: DiscoveryMode::Incremental,
+                started_at_ms: None,
+                timeout_secs,
+                remaining_secs: 0,
+                observer_port: None,
+                captured_count: 0,
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> AppStateSnapshot {
+        let state = self.persisted_clone();
+        let groups = self.merged_groups(&state);
+        let (pac_url, pac_port) = self.pac_url_and_port();
+        let pac_revision = self.pac_state.revision();
+        let (sysproxy_status, manual_proxy_conflict) = {
+            let sp = self.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
+            let status = sp.status().clone();
+            let conflict = sp.check_manual_proxy_conflict().ok().flatten();
+            (status, conflict)
+        };
+        let discovery_status = self.discovery_status();
+
+        AppStateSnapshot {
+            state,
+            groups,
+            pac_url,
+            pac_port,
+            pac_revision,
+            sysproxy_status,
+            manual_proxy_conflict,
+            discovery_status,
+        }
+    }
+
+    pub fn set_proxy_mode(&self, mode: ProxyMode) -> Result<AppStateSnapshot, String> {
+        {
+            let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+            state.proxy_mode = mode;
+            self.storage.save(&state).map_err(|e| e.to_string())?;
+        }
+        self.reconcile_pac_and_sysproxy();
+        Ok(self.snapshot())
+    }
+
+    pub fn set_sysproxy_enabled(&self, enabled: bool) -> Result<AppStateSnapshot, String> {
+        let (pac_url, _) = self.pac_url_and_port();
+        {
+            let mut sp = self.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
+            if enabled {
+                sp.enable_pac(&pac_url).map_err(|e| e.to_string())?;
+            } else {
+                sp.restore_snapshot().map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(self.snapshot())
+    }
+
+    pub fn save_app_group(&self, mut group: AppGroup) -> Result<AppStateSnapshot, String> {
+        {
+            let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+            if let Some(base_preset) = self.presets.iter().find(|p| p.id == group.id) {
+                let base_rule_ids: HashSet<&str> =
+                    base_preset.rules.iter().map(|r| r.id.as_str()).collect();
+                let incoming_by_id: BTreeMap<&str, &RuleItem> = group
+                    .rules
+                    .iter()
+                    .map(|r| (r.id.as_str(), r))
+                    .collect();
+
+                let mut disabled_rule_ids = Vec::new();
+                for base_rule in &base_preset.rules {
+                    match incoming_by_id.get(base_rule.id.as_str()) {
+                        Some(r) if r.enabled => {}
+                        _ => disabled_rule_ids.push(base_rule.id.clone()),
+                    }
+                }
+
+                let added_rules: Vec<RuleItem> = group
+                    .rules
+                    .into_iter()
+                    .filter(|r| !base_rule_ids.contains(r.id.as_str()))
+                    .collect();
+
+                let overlay = state
+                    .preset_overlay
+                    .groups
+                    .entry(group.id.clone())
+                    .or_default();
+                overlay.enabled = Some(group.enabled);
+                overlay.target_id = group.target_id.clone();
+                overlay.disabled_rule_ids = disabled_rule_ids;
+                overlay.added_rules = added_rules;
+            } else {
+                group.is_preset = false;
+                if let Some(existing) = state
+                    .custom_groups
+                    .iter_mut()
+                    .find(|g| g.id == group.id)
+                {
+                    *existing = group;
+                } else {
+                    state.custom_groups.push(group);
+                }
+            }
+            self.storage.save(&state).map_err(|e| e.to_string())?;
+        }
+        self.reconcile_pac_and_sysproxy();
+        Ok(self.snapshot())
+    }
+
+    pub fn delete_custom_group(&self, group_id: &str) -> Result<AppStateSnapshot, String> {
+        if self.presets.iter().any(|p| p.id == group_id) {
+            return Err("Cannot delete built-in preset group".to_string());
+        }
+        {
+            let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+            let before = state.custom_groups.len();
+            state.custom_groups.retain(|g| g.id != group_id);
+            if state.custom_groups.len() == before {
+                return Err(format!("Custom group not found: {group_id}"));
+            }
+            self.storage.save(&state).map_err(|e| e.to_string())?;
+        }
+        self.reconcile_pac_and_sysproxy();
+        Ok(self.snapshot())
+    }
+
+    pub fn toggle_group_enabled(
+        &self,
+        group_id: &str,
+        enabled: bool,
+    ) -> Result<AppStateSnapshot, String> {
+        {
+            let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+            if self.presets.iter().any(|p| p.id == group_id) {
+                let overlay = state
+                    .preset_overlay
+                    .groups
+                    .entry(group_id.to_string())
+                    .or_default();
+                overlay.enabled = Some(enabled);
+            } else if let Some(custom) = state
+                .custom_groups
+                .iter_mut()
+                .find(|g| g.id == group_id)
+            {
+                custom.enabled = enabled;
+            } else {
+                return Err(format!("Group not found: {group_id}"));
+            }
+            self.storage.save(&state).map_err(|e| e.to_string())?;
+        }
+        self.reconcile_pac_and_sysproxy();
+        Ok(self.snapshot())
+    }
+
+    pub fn quick_add_rule(
+        &self,
+        group_id: &str,
+        rule_type: RuleType,
+        value: String,
+        action: RuleAction,
+        target_id: Option<String>,
+    ) -> Result<AppStateSnapshot, String> {
+        let trimmed = value.trim().to_string();
+        if trimmed.is_empty() {
+            return Err("Rule value cannot be empty".to_string());
+        }
+
+        let new_rule = RuleItem {
+            id: unique_id("rule"),
+            rule_type,
+            pattern: trimmed,
+            action,
+            enabled: true,
+            target_id,
+            source: RuleSource::Manual,
+            note: None,
+        };
+
+        {
+            let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+            if self.presets.iter().any(|p| p.id == group_id) {
+                let overlay = state
+                    .preset_overlay
+                    .groups
+                    .entry(group_id.to_string())
+                    .or_default();
+                overlay.added_rules.push(new_rule);
+            } else if let Some(custom) = state
+                .custom_groups
+                .iter_mut()
+                .find(|g| g.id == group_id)
+            {
+                custom.rules.push(new_rule);
+            } else {
+                return Err(format!("Group not found: {group_id}"));
+            }
+            self.storage.save(&state).map_err(|e| e.to_string())?;
+        }
+        self.reconcile_pac_and_sysproxy();
+        Ok(self.snapshot())
+    }
+
+    pub fn save_external_ports(
+        &self,
+        ports: Vec<ExternalPortConfig>,
+    ) -> Result<AppStateSnapshot, String> {
+        {
+            let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+            state.external_ports = ports;
+            self.storage.save(&state).map_err(|e| e.to_string())?;
+        }
+        self.reconcile_pac_and_sysproxy();
+        Ok(self.snapshot())
+    }
+
+    pub async fn save_settings(&self, settings: AppSettings) -> Result<AppStateSnapshot, String> {
+        let (need_rebind, new_policy, new_port) = {
+            let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+            let changed = state.settings.pac_port != settings.pac_port
+                || state.settings.pac_listen_policy != settings.pac_listen_policy;
+            state.settings = settings;
+            self.storage.save(&state).map_err(|e| e.to_string())?;
+            (
+                changed,
+                state.settings.pac_listen_policy.clone(),
+                state.settings.pac_port,
+            )
+        };
+
+        if need_rebind {
+            {
+                let mut guard = self.pac_server.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(old) = guard.take() {
+                    old.shutdown();
+                }
+            }
+            let new_handle = PacServer::start(new_policy, new_port, self.pac_state.clone())
+                .await
+                .map_err(|e| e.to_string())?;
+            {
+                let mut guard = self.pac_server.lock().unwrap_or_else(|p| p.into_inner());
+                *guard = Some(new_handle);
+            }
+        }
+
+        self.reconcile_pac_and_sysproxy();
+        Ok(self.snapshot())
+    }
+
+    pub fn toggle_autostart(&self, enabled: bool) -> Result<(), String> {
+        let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+        state.settings.autostart = enabled;
+        self.storage.save(&state).map_err(|e| e.to_string())
+    }
+
+    pub fn export_config_json(&self) -> Result<String, String> {
+        let state = self.persisted_clone();
+        export_bundle(&state).map_err(|e| e.to_string())
+    }
+
+    pub fn import_config_json(&self, json: &str) -> Result<AppStateSnapshot, String> {
+        let imported = import_bundle(json).map_err(|e| e.to_string())?;
+        {
+            let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+            *state = imported;
+            self.storage.save(&state).map_err(|e| e.to_string())?;
+        }
+        self.reconcile_pac_and_sysproxy();
+        Ok(self.snapshot())
+    }
+
+    pub fn check_sysproxy_conflict(&self) -> Result<Option<ManualProxyConflict>, String> {
+        let sp = self.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
+        sp.check_manual_proxy_conflict().map_err(|e| e.to_string())
+    }
+
+    pub fn apply_discovery_suggestions(
+        &self,
+        group_id: String,
+        new_group_name: Option<String>,
+        target_id: Option<String>,
+        domains: Vec<String>,
+        as_suffix: bool,
+    ) -> Result<AppStateSnapshot, String> {
+        let mut unique_domains: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for d in domains {
+            let norm = d.trim().trim_start_matches("*.").trim_start_matches('.').to_ascii_lowercase();
+            if !norm.is_empty() && seen.insert(norm.clone()) {
+                unique_domains.push(norm);
+            }
+        }
+
+        let rule_type = if as_suffix {
+            RuleType::DomainSuffix
+        } else {
+            RuleType::DomainExact
+        };
+
+        let make_rule = |domain: String, idx: usize| RuleItem {
+            id: format!("{}_{}", unique_id("disc"), idx),
+            rule_type,
+            pattern: domain,
+            action: RuleAction::Proxy,
+            enabled: true,
+            target_id: None,
+            source: RuleSource::Discovery,
+            note: Some("Added via Auto-Discovery".to_string()),
+        };
+
+        {
+            let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+            if self.presets.iter().any(|p| p.id == group_id) {
+                let overlay = state
+                    .preset_overlay
+                    .groups
+                    .entry(group_id.clone())
+                    .or_default();
+                let existing_patterns: HashSet<String> = overlay
+                    .added_rules
+                    .iter()
+                    .map(|r| r.pattern.to_ascii_lowercase())
+                    .collect();
+                for (idx, domain) in unique_domains.into_iter().enumerate() {
+                    if !existing_patterns.contains(&domain) {
+                        overlay.added_rules.push(make_rule(domain, idx));
+                    }
+                }
+                if target_id.is_some() {
+                    overlay.target_id = target_id;
+                }
+            } else if let Some(custom) = state
+                .custom_groups
+                .iter_mut()
+                .find(|g| g.id == group_id)
+            {
+                let existing_patterns: HashSet<String> = custom
+                    .rules
+                    .iter()
+                    .map(|r| r.pattern.to_ascii_lowercase())
+                    .collect();
+                for (idx, domain) in unique_domains.into_iter().enumerate() {
+                    if !existing_patterns.contains(&domain) {
+                        custom.rules.push(make_rule(domain, idx));
+                    }
+                }
+                if target_id.is_some() {
+                    custom.target_id = target_id;
+                }
+            } else {
+                let new_id = if group_id.trim().is_empty() {
+                    unique_id("custom")
+                } else {
+                    group_id
+                };
+                let name = new_group_name
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "Discovered Apps".to_string());
+                let rules = unique_domains
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, d)| make_rule(d, idx))
+                    .collect();
+                state.custom_groups.push(AppGroup {
+                    id: new_id,
+                    name,
+                    category: "custom".to_string(),
+                    icon: None,
+                    enabled: true,
+                    is_preset: false,
+                    target_id,
+                    rules,
+                });
+            }
+            self.storage.save(&state).map_err(|e| e.to_string())?;
+        }
+
+        self.reconcile_pac_and_sysproxy();
+        Ok(self.snapshot())
+    }
+
+    #[cfg(feature = "core-mihomo")]
+    pub fn persist_subscriptions(&self, subs: &[SubscriptionRecord]) -> Result<(), String> {
+        save_subscriptions_to_disk(&self.data_dir, subs)
+    }
+
+    #[cfg(feature = "core-mihomo")]
+    pub fn unified_pool(&self) -> UnifiedNodePool {
+        let subs = self
+            .mihomo
+            .subscriptions
+            .read()
+            .unwrap_or_else(|p| p.into_inner());
+        build_unified_node_pool(&subs)
+    }
+
+    #[cfg(feature = "core-mihomo")]
+    pub async fn reload_mihomo_if_running(&self) -> Result<(), String> {
+        let controller = {
+            self.mihomo
+                .controller
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        };
+        let scheduler = {
+            self.mihomo
+                .scheduler
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        };
+
+        let pool = self.unified_pool();
+        let state = self.persisted_clone();
+        let groups = self.merged_groups(&state);
+
+        if let Some(sched) = scheduler {
+            sched
+                .update_inputs(pool.clone(), state.strategy_channels.clone())
+                .await;
+        }
+
+        if let Some(ctrl) = controller {
+            let controller_port = ctrl.controller_port();
+            let yaml = generate_mihomo_config(
+                &pool,
+                &state.strategy_channels,
+                &groups,
+                state.settings.main_proxy_port,
+                state.settings.main_proxy_listen_policy.clone(),
+                controller_port,
+                &self.mihomo.controller_secret,
+            )
+            .map_err(|e| e.to_string())?;
+
+            let mihomo_dir = self.data_dir.join("mihomo");
+            std::fs::create_dir_all(&mihomo_dir)
+                .map_err(|e| format!("failed to create mihomo work dir: {e}"))?;
+            let config_path = mihomo_dir.join("config.yaml");
+            std::fs::write(&config_path, yaml)
+                .map_err(|e| format!("failed to write mihomo config: {e}"))?;
+
+            if let Err(err) = ctrl.reload_config(&config_path).await {
+                *self
+                    .mihomo
+                    .last_error
+                    .write()
+                    .unwrap_or_else(|p| p.into_inner()) = Some(err.to_string());
+                return Err(err.to_string());
+            }
+            *self
+                .mihomo
+                .last_error
+                .write()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+        }
+
+        Ok(())
+    }
+
+    #[cfg(feature = "core-mihomo")]
+    pub fn mihomo_status(&self) -> MihomoRuntimeStatus {
+        let running = self
+            .mihomo
+            .controller
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some();
+        let controller_port = *self
+            .mihomo
+            .controller_port
+            .read()
+            .unwrap_or_else(|p| p.into_inner());
+        let state = self.persisted_clone();
+        let active_channels = state
+            .strategy_channels
+            .iter()
+            .filter(|c| c.enabled)
+            .count();
+        let total_nodes = self.unified_pool().nodes.len();
+        let last_error = self
+            .mihomo
+            .last_error
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+
+        MihomoRuntimeStatus {
+            running,
+            controller_port,
+            main_proxy_port: state.settings.main_proxy_port,
+            active_channels,
+            total_nodes,
+            last_error,
+        }
+    }
+
+    #[cfg(feature = "core-mihomo")]
+    pub async fn channel_statuses(&self) -> HashMap<String, ChannelRuntimeStatus> {
+        let scheduler = {
+            self.mihomo
+                .scheduler
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        };
+        if let Some(sched) = scheduler {
+            sched.statuses().await
+        } else {
+            HashMap::new()
+        }
+    }
+
+    /// Idempotent synchronous cleanup invoked on safe quit and app exit.
+    pub fn shutdown_cleanup(&self) {
+        // 1. Stop active discovery session if any
+        if let Some(handle) = self
+            .discovery
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            let _ = handle.stop();
+        }
+
+        // 2. Restore system proxy snapshot so user never loses internet
+        {
+            let mut sp = self.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
+            let _ = sp.restore_snapshot();
+        }
+
+        // 3. Shutdown local PAC HTTP server
+        if let Some(handle) = self
+            .pac_server
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            handle.shutdown();
+        }
+
+        // 4. Stop Mihomo scheduler and sidecar process (Full edition only)
+        #[cfg(feature = "core-mihomo")]
+        {
+            if let Some(sched) = self
+                .mihomo
+                .scheduler
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+            {
+                drop(sched);
+            }
+            if let Some(ctrl) = self
+                .mihomo
+                .controller
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+            {
+                let _ = ctrl.stop();
+            }
+        }
+    }
+}
+
+fn resolve_default_target(state: &PersistedState) -> ProxyTarget {
+    #[cfg(feature = "core-mihomo")]
+    {
+        ProxyTarget {
+            id: "main_port".to_string(),
+            protocol: ProxyProtocol::Http,
+            host: "127.0.0.1".to_string(),
+            port: state.settings.main_proxy_port,
+        }
+    }
+
+    #[cfg(not(feature = "core-mihomo"))]
+    {
+        if let Some(ext) = state
+            .external_ports
+            .iter()
+            .find(|p| p.enabled && p.is_default)
+            .or_else(|| state.external_ports.iter().find(|p| p.enabled))
+        {
+            ProxyTarget::from_external_port(ext)
+        } else {
+            ProxyTarget {
+                id: "ext_default".to_string(),
+                protocol: ProxyProtocol::Http,
+                host: "127.0.0.1".to_string(),
+                port: 7890,
+            }
+        }
+    }
+}
+
+pub fn build_pac_compile_input(
+    presets: &[PresetGroup],
+    state: &PersistedState,
+    diagnostic: Option<DiagnosticState>,
+) -> PacCompileInput {
+    let mut groups = merge_presets_with_overlay(presets, &state.preset_overlay);
+    groups.extend(state.custom_groups.iter().cloned());
+
+    let default_target = resolve_default_target(state);
+    let mut targets: BTreeMap<String, ProxyTarget> = BTreeMap::new();
+
+    for ext in &state.external_ports {
+        if ext.enabled {
+            targets.insert(ext.id.clone(), ProxyTarget::from_external_port(ext));
+        }
+    }
+
+    #[cfg(feature = "core-mihomo")]
+    {
+        for ch in &state.strategy_channels {
+            if !ch.enabled {
+                continue;
+            }
+            let port = match &ch.channel_kind {
+                ChannelKind::MainPort => state.settings.main_proxy_port,
+                ChannelKind::StandalonePort { port, .. } => *port,
+            };
+            targets.insert(
+                ch.id.clone(),
+                ProxyTarget {
+                    id: ch.id.clone(),
+                    protocol: ProxyProtocol::Http,
+                    host: "127.0.0.1".to_string(),
+                    port,
+                },
+            );
+        }
+    }
+
+    PacCompileInput {
+        proxy_mode: state.proxy_mode,
+        default_target,
+        targets,
+        groups,
+        diagnostic,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ListenPolicy, RuleAction, RuleItem, RuleSource, RuleType};
+
+    async fn create_test_state(test_name: &str) -> (Arc<AppState>, PathBuf) {
+        let base = std::env::temp_dir().join(format!(
+            "mei_pac_state_test_{}_{}_{}",
+            test_name,
+            std::process::id(),
+            now_ms()
+        ));
+        let data_dir = base.join("data");
+        let log_dir = base.join("logs");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let mut initial = PersistedState::default();
+        initial.settings.pac_port = 0; // ephemeral port for isolated test
+        Storage::new(&data_dir).save(&initial).unwrap();
+
+        let app_state = AppState::initialize(data_dir, log_dir)
+            .await
+            .expect("test AppState should initialize");
+        (app_state, base)
+    }
+
+    #[tokio::test]
+    async fn test_save_app_group_handles_preset_overlay_and_custom_group() {
+        let (state, tmp_dir) = create_test_state("groups").await;
+
+        let snap = state.snapshot();
+        let initial_rev = snap.pac_revision;
+        let mut gh = snap
+            .groups
+            .iter()
+            .find(|g| g.id == "preset_github")
+            .expect("preset_github should exist")
+            .clone();
+
+        // Disable first base rule and add a new manual rule
+        gh.rules[0].enabled = false;
+        let disabled_id = gh.rules[0].id.clone();
+        gh.rules.push(RuleItem {
+            id: "custom_gh_extra".to_string(),
+            rule_type: RuleType::DomainSuffix,
+            pattern: "gist.github.com".to_string(),
+            action: RuleAction::Proxy,
+            enabled: true,
+            target_id: None,
+            source: RuleSource::Manual,
+            note: None,
+        });
+
+        let updated = state.save_app_group(gh).expect("save preset overlay");
+        assert!(updated.pac_revision > initial_rev);
+
+        let gh_after = updated
+            .groups
+            .iter()
+            .find(|g| g.id == "preset_github")
+            .unwrap();
+        assert!(
+            !gh_after
+                .rules
+                .iter()
+                .find(|r| r.id == disabled_id)
+                .unwrap()
+                .enabled
+        );
+        assert!(gh_after.rules.iter().any(|r| r.id == "custom_gh_extra"));
+
+        // Deleting a built-in preset must fail
+        assert!(state.delete_custom_group("preset_github").is_err());
+
+        // Add & delete custom group
+        let custom = AppGroup {
+            id: "custom_internal".to_string(),
+            name: "Internal".to_string(),
+            category: "custom".to_string(),
+            icon: None,
+            enabled: true,
+            is_preset: false,
+            target_id: None,
+            rules: vec![],
+        };
+        let with_custom = state.save_app_group(custom).expect("save custom group");
+        assert!(with_custom.groups.iter().any(|g| g.id == "custom_internal"));
+
+        let after_toggle = state
+            .toggle_group_enabled("custom_internal", false)
+            .expect("toggle custom");
+        assert!(
+            !after_toggle
+                .groups
+                .iter()
+                .find(|g| g.id == "custom_internal")
+                .unwrap()
+                .enabled
+        );
+
+        let after_delete = state
+            .delete_custom_group("custom_internal")
+            .expect("delete custom");
+        assert!(!after_delete.groups.iter().any(|g| g.id == "custom_internal"));
+
+        state.shutdown_cleanup();
+        let _ = std::fs::remove_dir_all(tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_quick_add_rule_and_apply_discovery_suggestions() {
+        let (state, tmp_dir) = create_test_state("quick_and_disc").await;
+
+        let snap = state
+            .quick_add_rule(
+                "preset_github",
+                RuleType::DomainExact,
+                "api.github.com".to_string(),
+                RuleAction::Proxy,
+                None,
+            )
+            .expect("quick_add_rule should succeed");
+        let gh = snap
+            .groups
+            .iter()
+            .find(|g| g.id == "preset_github")
+            .unwrap();
+        assert!(gh.rules.iter().any(|r| r.pattern == "api.github.com"));
+
+        // Apply discovery suggestions to a brand-new group with duplicates
+        let snap2 = state
+            .apply_discovery_suggestions(
+                "disc_new_app".to_string(),
+                Some("My App".to_string()),
+                None,
+                vec![
+                    "*.example.org".to_string(),
+                    "example.org".to_string(),
+                    "cdn.example.net".to_string(),
+                ],
+                true,
+            )
+            .expect("apply_discovery_suggestions should create group");
+
+        let new_group = snap2
+            .groups
+            .iter()
+            .find(|g| g.id == "disc_new_app")
+            .expect("new group should exist");
+        assert_eq!(new_group.name, "My App");
+        assert_eq!(new_group.rules.len(), 2);
+        assert!(new_group
+            .rules
+            .iter()
+            .all(|r| r.rule_type == RuleType::DomainSuffix && r.source == RuleSource::Discovery));
+
+        state.shutdown_cleanup();
+        let _ = std::fs::remove_dir_all(tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_save_settings_rebinds_pac_server_and_export_import() {
+        let (state, tmp_dir) = create_test_state("settings_export").await;
+
+        let initial_snap = state.snapshot();
+        assert!(initial_snap.pac_port > 0);
+
+        let mut new_settings = initial_snap.state.settings.clone();
+        new_settings.pac_listen_policy = ListenPolicy::LanAll;
+        let rebound_snap = state
+            .save_settings(new_settings)
+            .await
+            .expect("rebind should succeed");
+        assert_eq!(
+            rebound_snap.state.settings.pac_listen_policy,
+            ListenPolicy::LanAll
+        );
+
+        let mode_snap = state
+            .set_proxy_mode(ProxyMode::Global)
+            .expect("set_proxy_mode should succeed");
+        assert_eq!(mode_snap.state.proxy_mode, ProxyMode::Global);
+
+        let exported = state.export_config_json().expect("export should succeed");
+        let _ = state
+            .set_proxy_mode(ProxyMode::Direct)
+            .expect("switch to direct");
+        let imported = state
+            .import_config_json(&exported)
+            .expect("import should succeed");
+        assert_eq!(imported.state.proxy_mode, ProxyMode::Global);
+
+        // Idempotent cleanup
+        state.shutdown_cleanup();
+        state.shutdown_cleanup();
+        let _ = std::fs::remove_dir_all(tmp_dir);
+    }
+
+    #[cfg(feature = "core-mihomo")]
+    #[tokio::test]
+    async fn test_core_mihomo_subscriptions_persistence_and_status() {
+        let (state, tmp_dir) = create_test_state("core_subs").await;
+
+        let yaml = r#"
+proxies:
+  - name: "Tokyo 01"
+    type: ss
+    server: 1.2.3.4
+    port: 443
+"#;
+        let rec = SubscriptionRecord::from_local_yaml("sub1", "My Sub", yaml, Some(50.0))
+            .expect("parse local yaml");
+        {
+            let mut subs = state.mihomo.subscriptions.write().unwrap();
+            subs.push(rec);
+            state.persist_subscriptions(&subs).expect("persist subs");
+        }
+
+        let pool = state.unified_pool();
+        assert_eq!(pool.nodes.len(), 1);
+        assert_eq!(pool.nodes[0].namespaced_name, "sub_sub1::Tokyo 01");
+
+        let status = state.mihomo_status();
+        assert!(!status.running);
+        assert_eq!(status.total_nodes, 1);
+        assert_eq!(status.active_channels, 1);
+
+        state.shutdown_cleanup();
+        let _ = std::fs::remove_dir_all(tmp_dir);
+    }
+}
