@@ -11,9 +11,14 @@ import {
   RefreshCw,
   ArrowRight,
   Cpu,
+  Globe,
+  Activity,
+  ArrowDown,
+  ArrowUp,
 } from "lucide-react";
 import type {
   AppStateSnapshot,
+  ChannelExitIpInfo,
   ChannelRuntimeStatus,
   ChannelsTab,
   DiscoveryMode,
@@ -21,14 +26,20 @@ import type {
   PageId,
   RuleAction,
   RuleType,
+  TrafficSample,
 } from "../types/ipc";
 import { Badge, StatusDot, Switch, delayTone } from "../components/UiPrimitives";
+import { formatBytes, formatSpeed } from "./ConnectionsPage";
 
 interface OverviewPageProps {
   hasEmbeddedCore: boolean;
   snapshot: AppStateSnapshot;
   mihomoStatus: MihomoRuntimeStatus | null;
   channelStatuses: Record<string, ChannelRuntimeStatus>;
+  exitIps: ChannelExitIpInfo[];
+  checkingExitIps: boolean;
+  trafficHistory: TrafficSample[];
+  onCheckExitIps: () => Promise<void>;
   onToggleSysProxy: (enabled: boolean) => void;
   onQuickAddRule: (params: {
     groupId: string;
@@ -49,6 +60,10 @@ export function OverviewPage({
   snapshot,
   mihomoStatus,
   channelStatuses,
+  exitIps,
+  checkingExitIps,
+  trafficHistory,
+  onCheckExitIps,
   onToggleSysProxy,
   onQuickAddRule,
   onCheckConflict,
@@ -425,6 +440,195 @@ export function OverviewPage({
           </button>
         </form>
       </section>
+
+      {/* MeiRoute Live Traffic Mini Card & Exit IP Board */}
+      {hasEmbeddedCore && (
+        <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
+          {/* Live Traffic Mini Card */}
+          <section className="surface-card flex flex-col justify-between rounded-xl p-4 lg:col-span-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Activity className="h-4 w-4 text-[var(--primary)]" strokeWidth={1.75} />
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                  实时流量
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate("connections")}
+                className="flex cursor-pointer items-center gap-1 text-xs font-medium text-[var(--primary)] hover:underline"
+              >
+                <span>流量与连接</span>
+                <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+              </button>
+            </div>
+
+            {(() => {
+              const latest = trafficHistory[trafficHistory.length - 1] ?? null;
+              const samples = trafficHistory.slice(-24);
+              const maxV = Math.max(
+                1024,
+                ...samples.map((s) => Math.max(s.down_bps, s.up_bps)),
+              );
+              const buildMiniPath = (getter: (s: TrafficSample) => number) => {
+                if (samples.length < 2) return "";
+                const step = 220 / (samples.length - 1);
+                return samples
+                  .map(
+                    (s, i) =>
+                      `${i === 0 ? "M" : "L"}${(i * step).toFixed(1)},${(44 - (getter(s) / maxV) * 38).toFixed(1)}`,
+                  )
+                  .join(" ");
+              };
+              return (
+                <>
+                  <div className="mt-3 grid grid-cols-2 gap-2">
+                    <div className="rounded-lg bg-[var(--bg-app)] px-2.5 py-2">
+                      <div className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                        <ArrowDown className="h-3 w-3 text-[var(--primary)]" strokeWidth={1.75} />
+                        <span>下载</span>
+                      </div>
+                      <p className="mt-0.5 font-mono text-xs font-semibold text-[var(--text-primary)]">
+                        {formatSpeed(latest?.down_bps ?? 0)}
+                      </p>
+                      <p className="text-[10px] text-[var(--text-muted)]">
+                        累计 {formatBytes(latest?.download_total ?? 0)}
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-[var(--bg-app)] px-2.5 py-2">
+                      <div className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                        <ArrowUp className="h-3 w-3 text-[var(--success)]" strokeWidth={1.75} />
+                        <span>上传</span>
+                      </div>
+                      <p className="mt-0.5 font-mono text-xs font-semibold text-[var(--text-primary)]">
+                        {formatSpeed(latest?.up_bps ?? 0)}
+                      </p>
+                      <p className="text-[10px] text-[var(--text-muted)]">
+                        累计 {formatBytes(latest?.upload_total ?? 0)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 rounded-lg bg-[var(--bg-app)] px-2 py-1.5">
+                    <svg viewBox="0 0 220 46" className="h-11 w-full">
+                      {samples.length >= 2 ? (
+                        <>
+                          <path
+                            d={buildMiniPath((s) => s.down_bps)}
+                            fill="none"
+                            stroke="var(--primary)"
+                            strokeWidth="1.75"
+                            strokeLinejoin="round"
+                          />
+                          <path
+                            d={buildMiniPath((s) => s.up_bps)}
+                            fill="none"
+                            stroke="var(--success)"
+                            strokeWidth="1.5"
+                            strokeLinejoin="round"
+                          />
+                        </>
+                      ) : (
+                        <line
+                          x1="0"
+                          y1="42"
+                          x2="220"
+                          y2="42"
+                          stroke="var(--border-subtle)"
+                          strokeDasharray="3 3"
+                        />
+                      )}
+                    </svg>
+                  </div>
+                </>
+              );
+            })()}
+          </section>
+
+          {/* Active Strategy Exit IP Display Board */}
+          <section className="surface-card rounded-xl p-4 lg:col-span-8">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Globe className="h-4 w-4 text-[var(--primary)]" strokeWidth={1.75} />
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                  生效策略出口 IP
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={checkingExitIps}
+                onClick={() => void onCheckExitIps()}
+                className="btn-secondary flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${checkingExitIps ? "animate-spin" : ""}`}
+                  strokeWidth={1.75}
+                />
+                <span>{checkingExitIps ? "检测中..." : "检测出口 IP"}</span>
+              </button>
+            </div>
+
+            {exitIps.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-[var(--border-subtle)] py-6 text-xs text-[var(--text-muted)]">
+                <p>点击「检测出口 IP」并发查看本机直连、主策略端口与独立端口的真实出口信息</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {exitIps.map((item) => {
+                  const location = [item.country, item.city].filter(Boolean).join(" · ");
+                  const shortNode = item.node_name
+                    ? item.node_name.split("::").pop()
+                    : null;
+                  return (
+                    <div
+                      key={item.target_id}
+                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/70 p-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <StatusDot
+                            tone={item.error ? "danger" : item.ip ? "success" : "muted"}
+                          />
+                          <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                            {item.label}
+                          </span>
+                          {item.port != null && (
+                            <Badge tone="muted">:{item.port}</Badge>
+                          )}
+                        </div>
+                        {item.latency_ms != null ? (
+                          <Badge tone={delayTone(item.latency_ms)}>
+                            {item.latency_ms}ms
+                          </Badge>
+                        ) : item.error ? (
+                          <Badge tone="danger">检测失败</Badge>
+                        ) : null}
+                      </div>
+
+                      <div className="mt-1.5 flex items-center justify-between gap-2">
+                        <span className="truncate font-mono text-xs font-medium text-[var(--text-primary)]">
+                          {item.ip ?? (item.error ? "无法获取出口 IP" : "--")}
+                        </span>
+                        {shortNode && (
+                          <span className="max-w-[140px] truncate font-mono text-[10px] text-[var(--text-muted)]">
+                            {shortNode}
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="mt-1 truncate text-[11px] text-[var(--text-muted)]">
+                        {item.error
+                          ? item.error
+                          : [location || "归属地未知", item.isp].filter(Boolean).join(" · ")}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
 
       {/* MeiRoute Live Strategy Channels Summary */}
       {hasEmbeddedCore && (

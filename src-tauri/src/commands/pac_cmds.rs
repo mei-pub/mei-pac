@@ -1,3 +1,4 @@
+use crate::logs::LogEntry;
 use crate::model::{
     AppGroup, AppSettings, ExternalPortConfig, ProxyMode, RuleAction, RuleType,
 };
@@ -126,4 +127,23 @@ pub fn check_sysproxy_conflict(
 #[tauri::command]
 pub fn get_log_dir_path(state: State<'_, Arc<AppState>>) -> Result<String, String> {
     Ok(state.log_dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn get_app_logs(
+    state: State<'_, Arc<AppState>>,
+    level: Option<String>,
+    source: Option<String>,
+    search: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<LogEntry>, String> {
+    Ok(state
+        .logs
+        .query(level.as_deref(), source.as_deref(), search.as_deref(), limit))
+}
+
+#[tauri::command]
+pub fn clear_app_logs(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state.logs.clear();
+    Ok(())
 }

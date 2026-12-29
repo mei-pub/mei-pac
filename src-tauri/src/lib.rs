@@ -2,6 +2,7 @@ pub mod commands;
 #[cfg(feature = "core-mihomo")]
 pub mod core_mihomo;
 pub mod discovery;
+pub mod logs;
 pub mod model;
 pub mod pac;
 pub mod state;
@@ -219,6 +220,8 @@ pub fn run() {
         commands::pac_cmds::import_config_json,
         commands::pac_cmds::check_sysproxy_conflict,
         commands::pac_cmds::get_log_dir_path,
+        commands::pac_cmds::get_app_logs,
+        commands::pac_cmds::clear_app_logs,
         commands::discovery_cmds::list_running_apps,
         commands::discovery_cmds::start_discovery,
         commands::discovery_cmds::stop_discovery_and_probe,
@@ -240,6 +243,11 @@ pub fn run() {
         commands::core_cmds::restart_mihomo,
         commands::core_cmds::test_all_nodes_delay,
         commands::core_cmds::test_single_node_delay,
+        commands::core_cmds::check_exit_ips,
+        commands::core_cmds::get_mihomo_connections,
+        commands::core_cmds::close_mihomo_connection,
+        commands::core_cmds::close_all_mihomo_connections,
+        commands::core_cmds::get_traffic_history,
     ]);
 
     #[cfg(not(feature = "core-mihomo"))]
@@ -261,6 +269,8 @@ pub fn run() {
         commands::pac_cmds::import_config_json,
         commands::pac_cmds::check_sysproxy_conflict,
         commands::pac_cmds::get_log_dir_path,
+        commands::pac_cmds::get_app_logs,
+        commands::pac_cmds::clear_app_logs,
         commands::discovery_cmds::list_running_apps,
         commands::discovery_cmds::start_discovery,
         commands::discovery_cmds::stop_discovery_and_probe,

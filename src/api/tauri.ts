@@ -4,12 +4,15 @@ import type {
   AppGroup,
   AppSettings,
   AppStateSnapshot,
+  ChannelExitIpInfo,
   ChannelRuntimeStatus,
   DiscoveryMode,
   DiscoveryProbeResult,
   DiscoveryStatus,
   ExternalPortConfig,
+  LogEntry,
   ManualProxyConflict,
+  MihomoConnectionsSnapshot,
   MihomoRuntimeStatus,
   PacEvalResult,
   PacStructuredPreview,
@@ -18,6 +21,7 @@ import type {
   RuleType,
   StrategyChannel,
   SubscriptionSummaryWithRaw,
+  TrafficSample,
   UnifiedNodeInfo,
 } from "../types/ipc";
 import { mockBackend } from "./mock";
@@ -278,4 +282,51 @@ export async function testAllNodesDelay(): Promise<Record<string, number>> {
 export async function testSingleNodeDelay(namespacedName: string): Promise<number | null> {
   if (!isTauriRuntime()) return mockBackend.testSingleNodeDelay(namespacedName);
   return invoke<number | null>("test_single_node_delay", { namespacedName });
+}
+
+// 5. In-App Logs (Mei PAC & MeiRoute)
+export async function getAppLogs(params?: {
+  level?: string | null;
+  source?: string | null;
+  search?: string | null;
+  limit?: number | null;
+}): Promise<LogEntry[]> {
+  if (!isTauriRuntime()) return mockBackend.getAppLogs(params);
+  return invoke<LogEntry[]>("get_app_logs", {
+    level: params?.level ?? null,
+    source: params?.source ?? null,
+    search: params?.search ?? null,
+    limit: params?.limit ?? null,
+  });
+}
+
+export async function clearAppLogs(): Promise<void> {
+  if (!isTauriRuntime()) return mockBackend.clearAppLogs();
+  return invoke<void>("clear_app_logs");
+}
+
+// 6. Exit IP Board & Traffic/Connections (MeiRoute)
+export async function checkExitIps(): Promise<ChannelExitIpInfo[]> {
+  if (!isTauriRuntime()) return mockBackend.checkExitIps();
+  return invoke<ChannelExitIpInfo[]>("check_exit_ips");
+}
+
+export async function getMihomoConnections(): Promise<MihomoConnectionsSnapshot> {
+  if (!isTauriRuntime()) return mockBackend.getMihomoConnections();
+  return invoke<MihomoConnectionsSnapshot>("get_mihomo_connections");
+}
+
+export async function closeMihomoConnection(id: string): Promise<void> {
+  if (!isTauriRuntime()) return mockBackend.closeMihomoConnection(id);
+  return invoke<void>("close_mihomo_connection", { id });
+}
+
+export async function closeAllMihomoConnections(): Promise<void> {
+  if (!isTauriRuntime()) return mockBackend.closeAllMihomoConnections();
+  return invoke<void>("close_all_mihomo_connections");
+}
+
+export async function getTrafficHistory(): Promise<TrafficSample[]> {
+  if (!isTauriRuntime()) return mockBackend.getTrafficHistory();
+  return invoke<TrafficSample[]>("get_traffic_history");
 }

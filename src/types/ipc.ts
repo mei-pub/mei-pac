@@ -273,6 +273,57 @@ export interface MihomoRuntimeStatus {
   last_error?: string | null;
 }
 
+// Wave 3: In-App Log Center, Exit IP Board, Traffic & Active Connections
+export interface LogEntry {
+  id: number;
+  timestamp_ms: number;
+  level: "info" | "warn" | "error" | "debug" | string;
+  source: string;
+  message: string;
+}
+
+export interface ChannelExitIpInfo {
+  target_id: string;
+  label: string;
+  node_name?: string | null;
+  port?: number | null;
+  ip?: string | null;
+  country?: string | null;
+  city?: string | null;
+  isp?: string | null;
+  latency_ms?: number | null;
+  error?: string | null;
+  checked_at_ms: number;
+}
+
+export interface ActiveConnectionInfo {
+  id: string;
+  host: string;
+  dst_port: string;
+  network: string;
+  rule: string;
+  chains: string[];
+  upload: number;
+  download: number;
+  start: string;
+}
+
+export interface MihomoConnectionsSnapshot {
+  download_total: number;
+  upload_total: number;
+  memory: number;
+  connections: ActiveConnectionInfo[];
+}
+
+export interface TrafficSample {
+  timestamp_ms: number;
+  up_bps: number;
+  down_bps: number;
+  upload_total: number;
+  download_total: number;
+  memory_bytes: number;
+}
+
 // UI-only navigation types
 export type PageId =
   | "overview"
@@ -281,7 +332,9 @@ export type PageId =
   | "ports"
   | "channels"
   | "subs"
+  | "connections"
   | "pac"
+  | "logs"
   | "settings";
 
 export type ChannelsTab = "main" | "standalone";

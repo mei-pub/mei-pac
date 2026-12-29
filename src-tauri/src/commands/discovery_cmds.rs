@@ -36,20 +36,39 @@ pub async fn start_discovery(
     let on_restore = Arc::new(move || {
         // Hard timeout fired: handle is already marked stopped by DiscoverySession,
         // so reconcile_pac_and_sysproxy() compiles normal PAC and refreshes sysproxy.
+        app_state_for_restore
+            .logs
+            .warn("discovery", "自动探测硬超时到达，已自动还原正常 PAC");
         app_state_for_restore.reconcile_pac_and_sysproxy();
     });
 
     let mut cfg = DiscoverySessionConfig::new(mode, Duration::from_secs(timeout));
-    cfg.target_app = target_app;
+    cfg.target_app = target_app.clone();
 
     let handle = DiscoverySession::start_with_config(cfg, on_restore)
         .await
         .map_err(|e| e.to_string())?;
+    let obs_port = handle.observer_port();
 
     {
         let mut guard = state.discovery.lock().unwrap_or_else(|p| p.into_inner());
         *guard = Some(handle);
     }
+
+    state.logs.info(
+        "discovery",
+        format!(
+            "已启动自动探测 (模式: {:?}, 观察端口 :{}, 超时 {}s{})",
+            mode,
+            obs_port,
+            timeout,
+            target_app
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|a| format!(", 限定应用: {a}"))
+                .unwrap_or_default()
+        ),
+    );
 
     // Switch PAC to diagnostic mode & refresh sysproxy URL
     state.reconcile_pac_and_sysproxy();
@@ -72,6 +91,10 @@ pub async fn stop_discovery_and_probe(
 
     let mode = handle.mode();
     let captured = handle.stop().map_err(|e| e.to_string())?;
+    state.logs.info(
+        "discovery",
+        format!("已停止自动探测，共捕获 {} 个候选主机，开始并发可达性验证", captured.len()),
+    );
 
     // Immediately restore normal PAC & refresh sysproxy before running probes
     state.reconcile_pac_and_sysproxy();

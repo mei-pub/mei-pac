@@ -12,9 +12,11 @@ import {
   Save,
   Clock,
   Gauge,
+  Globe,
 } from "lucide-react";
 import type {
   AppSettings,
+  ChannelExitIpInfo,
   ChannelRuntimeStatus,
   ChannelStrategy,
   ChannelsTab,
@@ -42,6 +44,9 @@ interface StrategyChannelsPageProps {
   channelStatuses: Record<string, ChannelRuntimeStatus>;
   subscriptions: SubscriptionSummaryWithRaw[];
   nodes: UnifiedNodeInfo[];
+  exitIps: ChannelExitIpInfo[];
+  checkingExitIps: boolean;
+  onCheckExitIps: () => Promise<void>;
   onSaveChannels: (channels: StrategyChannel[]) => Promise<void>;
   onSaveSettings: (settings: AppSettings) => Promise<void>;
   onEvaluateChannels: () => Promise<void>;
@@ -76,6 +81,9 @@ export function StrategyChannelsPage({
   channelStatuses,
   subscriptions,
   nodes,
+  exitIps,
+  checkingExitIps,
+  onCheckExitIps,
   onSaveChannels,
   onSaveSettings,
   onEvaluateChannels,
@@ -530,7 +538,20 @@ export function StrategyChannelsPage({
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={checkingExitIps}
+            onClick={() => void onCheckExitIps()}
+            className="btn-secondary flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+          >
+            <Globe
+              className={`h-3.5 w-3.5 ${checkingExitIps ? "animate-pulse text-[var(--primary)]" : ""}`}
+              strokeWidth={1.75}
+            />
+            <span>{checkingExitIps ? "检测出口 IP 中..." : "检测出口 IP"}</span>
+          </button>
+
           <button
             type="button"
             disabled={evaluating}
@@ -556,6 +577,50 @@ export function StrategyChannelsPage({
           </button>
         </div>
       </div>
+
+      {/* Compact Exit IP Summary Strip */}
+      {exitIps.length > 0 && (
+        <section className="surface-card rounded-xl p-3.5">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+              <Globe className="h-3.5 w-3.5 text-[var(--primary)]" strokeWidth={1.75} />
+              <span>出口 IP 检测结果</span>
+            </div>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              共 {exitIps.length} 个出口
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {exitIps.map((item) => {
+              const loc = [item.country, item.city].filter(Boolean).join(" · ");
+              return (
+                <div
+                  key={item.target_id}
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/70 px-2.5 py-2 text-[11px]"
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="truncate font-semibold text-[var(--text-primary)]">
+                      {item.label}
+                      {item.port != null ? ` :${item.port}` : ""}
+                    </span>
+                    {item.latency_ms != null ? (
+                      <Badge tone={delayTone(item.latency_ms)}>{item.latency_ms}ms</Badge>
+                    ) : item.error ? (
+                      <Badge tone="danger">失败</Badge>
+                    ) : null}
+                  </div>
+                  <p className="mt-1 truncate font-mono text-[var(--text-secondary)]">
+                    {item.ip ?? "--"}
+                  </p>
+                  <p className="mt-0.5 truncate text-[10px] text-[var(--text-muted)]">
+                    {item.error ?? ([loc, item.isp].filter(Boolean).join(" · ") || "未知归属地")}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Tab 1: Main Port Config Bar + Channels */}
       {activeTab === "main" && (

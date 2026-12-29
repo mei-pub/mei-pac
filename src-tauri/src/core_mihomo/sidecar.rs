@@ -1,13 +1,15 @@
 use std::collections::hash_map::RandomState;
 use std::fmt;
 use std::hash::{BuildHasher, Hasher};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use crate::logs::{parse_mihomo_log_line, AppLogBuffer};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 const DEFAULT_HTTP_TIMEOUT_SECS: u64 = 10;
@@ -110,6 +112,70 @@ struct VersionResponse {
     version: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveConnectionInfo {
+    pub id: String,
+    pub host: String,
+    pub dst_port: String,
+    pub network: String,
+    pub rule: String,
+    pub chains: Vec<String>,
+    pub upload: u64,
+    pub download: u64,
+    pub start: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MihomoConnectionsSnapshot {
+    pub download_total: u64,
+    pub upload_total: u64,
+    pub memory: u64,
+    pub connections: Vec<ActiveConnectionInfo>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawConnectionsResponse {
+    #[serde(rename = "downloadTotal", default)]
+    download_total: u64,
+    #[serde(rename = "uploadTotal", default)]
+    upload_total: u64,
+    #[serde(default)]
+    memory: u64,
+    #[serde(default)]
+    connections: Option<Vec<RawConnectionItem>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawConnectionMetadata {
+    #[serde(default)]
+    network: String,
+    #[serde(default)]
+    host: String,
+    #[serde(rename = "destinationIP", default)]
+    destination_ip: String,
+    #[serde(rename = "destinationPort", default)]
+    destination_port: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawConnectionItem {
+    #[serde(default)]
+    id: String,
+    metadata: Option<RawConnectionMetadata>,
+    #[serde(default)]
+    upload: u64,
+    #[serde(default)]
+    download: u64,
+    #[serde(default)]
+    start: String,
+    #[serde(default)]
+    chains: Vec<String>,
+    #[serde(default)]
+    rule: String,
+    #[serde(rename = "rulePayload", default)]
+    rule_payload: String,
+}
+
 pub struct MihomoController {
     controller_port: u16,
     secret: String,
@@ -149,17 +215,38 @@ impl MihomoController {
         secret: String,
         health_timeout: Duration,
     ) -> Result<Self, SidecarError> {
+        Self::start_with_logs(
+            binary_path,
+            work_dir,
+            config_path,
+            controller_port,
+            secret,
+            health_timeout,
+            None,
+        )
+        .await
+    }
+
+    pub async fn start_with_logs(
+        binary_path: &Path,
+        work_dir: &Path,
+        config_path: &Path,
+        controller_port: u16,
+        secret: String,
+        health_timeout: Duration,
+        log_sink: Option<Arc<AppLogBuffer>>,
+    ) -> Result<Self, SidecarError> {
         if secret.trim().is_empty() {
             return Err(SidecarError::EmptySecret);
         }
 
-        let child = Command::new(binary_path)
+        let mut child = Command::new(binary_path)
             .arg("-d")
             .arg(work_dir)
             .arg("-f")
             .arg(config_path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| {
                 SidecarError::SpawnFailed(format!(
@@ -167,6 +254,43 @@ impl MihomoController {
                     binary_path.display()
                 ))
             })?;
+
+        if let Some(stdout) = child.stdout.take() {
+            let sink = log_sink.clone();
+            tokio::task::spawn_blocking(move || {
+                let reader = BufReader::new(stdout);
+                for line in reader.lines().map_while(Result::ok) {
+                    if let Some(ref buf) = sink {
+                        let (lvl, msg) = parse_mihomo_log_line(&line);
+                        if !msg.is_empty() {
+                            let _ = buf.push(&lvl, "mihomo", msg);
+                        }
+                    }
+                }
+            });
+        }
+
+        if let Some(stderr) = child.stderr.take() {
+            let sink = log_sink;
+            tokio::task::spawn_blocking(move || {
+                let reader = BufReader::new(stderr);
+                for line in reader.lines().map_while(Result::ok) {
+                    if let Some(ref buf) = sink {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        let (mut lvl, msg) = parse_mihomo_log_line(trimmed);
+                        if !trimmed.contains("level=") {
+                            lvl = "warn".to_string();
+                        }
+                        if !msg.is_empty() {
+                            let _ = buf.push(&lvl, "mihomo", msg);
+                        }
+                    }
+                }
+            });
+        }
 
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(DEFAULT_HTTP_TIMEOUT_SECS))
@@ -348,6 +472,102 @@ impl MihomoController {
         Ok(parsed.delay)
     }
 
+    pub async fn get_connections(&self) -> Result<MihomoConnectionsSnapshot, SidecarError> {
+        let url = format!("{}/connections", self.base_url());
+        let resp = self
+            .client
+            .get(&url)
+            .header(reqwest::header::AUTHORIZATION, self.auth_header())
+            .send()
+            .await
+            .map_err(|e| SidecarError::HttpError(e.to_string()))?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(SidecarError::ApiError {
+                status: status.as_u16(),
+                body,
+            });
+        }
+
+        let parsed: RawConnectionsResponse = resp
+            .json()
+            .await
+            .map_err(|e| SidecarError::InvalidResponse(e.to_string()))?;
+
+        let connections = parsed
+            .connections
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| {
+                let meta = c.metadata.unwrap_or(RawConnectionMetadata {
+                    network: String::new(),
+                    host: String::new(),
+                    destination_ip: String::new(),
+                    destination_port: String::new(),
+                });
+                let host = if !meta.host.trim().is_empty() {
+                    meta.host
+                } else {
+                    meta.destination_ip
+                };
+                let rule = if c.rule_payload.trim().is_empty() {
+                    c.rule
+                } else if c.rule.trim().is_empty() {
+                    c.rule_payload
+                } else {
+                    format!("{} ({})", c.rule, c.rule_payload)
+                };
+                ActiveConnectionInfo {
+                    id: c.id,
+                    host,
+                    dst_port: meta.destination_port,
+                    network: meta.network,
+                    rule,
+                    chains: c.chains,
+                    upload: c.upload,
+                    download: c.download,
+                    start: c.start,
+                }
+            })
+            .collect();
+
+        Ok(MihomoConnectionsSnapshot {
+            download_total: parsed.download_total,
+            upload_total: parsed.upload_total,
+            memory: parsed.memory,
+            connections,
+        })
+    }
+
+    pub async fn close_connection(&self, id: &str) -> Result<(), SidecarError> {
+        let encoded_id = encode_path_segment(id);
+        let url = format!("{}/connections/{encoded_id}", self.base_url());
+        let resp = self
+            .client
+            .delete(&url)
+            .header(reqwest::header::AUTHORIZATION, self.auth_header())
+            .send()
+            .await
+            .map_err(|e| SidecarError::HttpError(e.to_string()))?;
+
+        ensure_success(resp).await
+    }
+
+    pub async fn close_all_connections(&self) -> Result<(), SidecarError> {
+        let url = format!("{}/connections", self.base_url());
+        let resp = self
+            .client
+            .delete(&url)
+            .header(reqwest::header::AUTHORIZATION, self.auth_header())
+            .send()
+            .await
+            .map_err(|e| SidecarError::HttpError(e.to_string()))?;
+
+        ensure_success(resp).await
+    }
+
     pub fn stop(&self) -> Result<(), SidecarError> {
         let mut guard = self
             .child
@@ -397,7 +617,7 @@ mod tests {
     use super::*;
     use axum::extract::{Path as AxumPath, Query, State};
     use axum::http::{HeaderMap, StatusCode};
-    use axum::routing::{get, put};
+    use axum::routing::{delete, get, put};
     use axum::{Json, Router};
     use serde_json::{json, Value};
     use std::collections::HashMap;
@@ -409,6 +629,8 @@ mod tests {
         reloaded_paths: Arc<StdMutex<Vec<String>>>,
         selected_nodes: Arc<StdMutex<Vec<(String, String)>>>,
         delay_queries: Arc<StdMutex<Vec<(String, String, String)>>>,
+        closed_connections: Arc<StdMutex<Vec<String>>>,
+        closed_all: Arc<StdMutex<bool>>,
     }
 
     fn verify_auth(headers: &HeaderMap, expected_secret: &str) -> Result<(), StatusCode> {
@@ -521,6 +743,60 @@ mod tests {
                     },
                 ),
             )
+            .route(
+                "/connections",
+                get(|State(st): State<MockState>, headers: HeaderMap| async move {
+                    if let Err(code) = verify_auth(&headers, &st.expected_secret) {
+                        return (code, Json(json!({ "message": "unauthorized" })));
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "downloadTotal": 20480,
+                            "uploadTotal": 4096,
+                            "memory": 33554432,
+                            "connections": [
+                                {
+                                    "id": "conn-1",
+                                    "metadata": {
+                                        "network": "tcp",
+                                        "host": "github.com",
+                                        "destinationIP": "140.82.121.4",
+                                        "destinationPort": "443"
+                                    },
+                                    "upload": 1024,
+                                    "download": 8192,
+                                    "start": "2026-01-01T00:00:00Z",
+                                    "chains": ["sub_a::US 01", "ch_main_fast"],
+                                    "rule": "DOMAIN-SUFFIX",
+                                    "rulePayload": "github.com"
+                                }
+                            ]
+                        })),
+                    )
+                })
+                .delete(|State(st): State<MockState>, headers: HeaderMap| async move {
+                    if let Err(code) = verify_auth(&headers, &st.expected_secret) {
+                        return code;
+                    }
+                    *st.closed_all.lock().unwrap() = true;
+                    StatusCode::NO_CONTENT
+                }),
+            )
+            .route(
+                "/connections/{id}",
+                delete(
+                    |State(st): State<MockState>,
+                     headers: HeaderMap,
+                     AxumPath(id): AxumPath<String>| async move {
+                        if let Err(code) = verify_auth(&headers, &st.expected_secret) {
+                            return code;
+                        }
+                        st.closed_connections.lock().unwrap().push(id);
+                        StatusCode::NO_CONTENT
+                    },
+                ),
+            )
             .with_state(state.clone());
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -555,6 +831,32 @@ mod tests {
             .await
             .expect("test_node_delay should succeed");
         assert_eq!(delay, 42);
+
+        let conns = controller
+            .get_connections()
+            .await
+            .expect("get_connections should succeed");
+        assert_eq!(conns.download_total, 20480);
+        assert_eq!(conns.upload_total, 4096);
+        assert_eq!(conns.memory, 33554432);
+        assert_eq!(conns.connections.len(), 1);
+        assert_eq!(conns.connections[0].host, "github.com");
+        assert_eq!(conns.connections[0].dst_port, "443");
+        assert_eq!(conns.connections[0].rule, "DOMAIN-SUFFIX (github.com)");
+
+        controller
+            .close_connection("conn-1")
+            .await
+            .expect("close_connection should succeed");
+        controller
+            .close_all_connections()
+            .await
+            .expect("close_all_connections should succeed");
+        assert_eq!(
+            state.closed_connections.lock().unwrap().as_slice(),
+            &["conn-1".to_string()]
+        );
+        assert!(*state.closed_all.lock().unwrap());
 
         // Wrong secret should be rejected with 401 ApiError
         let bad_controller = MihomoController::from_existing(port, "wrong-secret".to_string())

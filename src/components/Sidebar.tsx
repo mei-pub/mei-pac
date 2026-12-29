@@ -6,7 +6,9 @@ import {
   Plug,
   GitBranch,
   Layers,
+  Activity,
   Terminal,
+  ScrollText,
   Settings,
   X,
   Power,
@@ -32,6 +34,7 @@ export function getNavItems(hasEmbeddedCore: boolean): NavItemDef[] {
     base.push(
       { id: "channels", label: "策略通道", icon: GitBranch },
       { id: "subs", label: "订阅与节点", icon: Layers },
+      { id: "connections", label: "流量与连接", icon: Activity },
     );
   } else {
     base.push({ id: "ports", label: "代理端口", icon: Plug });
@@ -39,6 +42,7 @@ export function getNavItems(hasEmbeddedCore: boolean): NavItemDef[] {
 
   base.push(
     { id: "pac", label: "PAC 预览与测试", icon: Terminal },
+    { id: "logs", label: "运行日志", icon: ScrollText },
     { id: "settings", label: "系统设置", icon: Settings },
   );
   return base;

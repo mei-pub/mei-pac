@@ -1,16 +1,18 @@
 use crate::core_mihomo::{
     evaluate_channel_target, fetch_subscription_url, generate_mihomo_config, ChannelDecision,
-    ChannelRuntimeStatus, SubscriptionRecord,
+    ChannelRuntimeStatus, MihomoConnectionsSnapshot, SubscriptionRecord,
 };
-use crate::model::StrategyChannel;
+use crate::model::{ChannelKind, StrategyChannel};
 use crate::state::{
-    unique_id, AppState, AppStateSnapshot, MihomoRuntimeStatus, SubscriptionSummaryWithRaw,
-    UnifiedNodeInfo,
+    unique_id, AppState, AppStateSnapshot, ChannelExitIpInfo, MihomoRuntimeStatus,
+    SubscriptionSummaryWithRaw, TrafficSample, UnifiedNodeInfo,
 };
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::State;
+use tokio::sync::Semaphore;
 
 const DEFAULT_VALIDATION_CONTROLLER_PORT: u16 = 19090;
 
@@ -275,6 +277,7 @@ pub async fn save_strategy_channels(
         state.storage.save(&st).map_err(|e| e.to_string())?;
     }
 
+    state.logs.info("mihomo", "策略通道配置已更新并触发同步");
     state.reconcile_pac_and_sysproxy();
     state.reload_mihomo_if_running().await?;
 
@@ -314,7 +317,12 @@ pub async fn trigger_strategy_evaluation(
     }
 
     if let Some(sched) = scheduler {
-        return Ok(sched.evaluate_now().await);
+        let statuses = sched.evaluate_now().await;
+        state.logs.info(
+            "mihomo",
+            format!("已完成策略通道评估（共 {} 个通道）", statuses.len()),
+        );
+        return Ok(statuses);
     }
 
     // Offline deterministic evaluation when Mihomo sidecar is not actively running
@@ -452,4 +460,328 @@ pub async fn test_single_node_delay(
     };
 
     Ok(sched.probe_single_node(&namespaced_name).await)
+}
+
+#[derive(Debug, Deserialize)]
+struct IpApiResp {
+    status: Option<String>,
+    country: Option<String>,
+    city: Option<String>,
+    isp: Option<String>,
+    query: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct IpifyResp {
+    ip: String,
+}
+
+struct ExitIpTarget {
+    target_id: String,
+    label: String,
+    node_name: Option<String>,
+    port: Option<u16>,
+}
+
+async fn probe_single_exit_ip(target: ExitIpTarget) -> ChannelExitIpInfo {
+    let started = Instant::now();
+    let checked_at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(5));
+    builder = if let Some(port) = target.port {
+        match reqwest::Proxy::all(format!("http://127.0.0.1:{port}")) {
+            Ok(proxy) => builder.proxy(proxy),
+            Err(e) => {
+                return ChannelExitIpInfo {
+                    target_id: target.target_id,
+                    label: target.label,
+                    node_name: target.node_name,
+                    port: target.port,
+                    ip: None,
+                    country: None,
+                    city: None,
+                    isp: None,
+                    latency_ms: None,
+                    error: Some(format!("代理配置错误: {e}")),
+                    checked_at_ms,
+                };
+            }
+        }
+    } else {
+        builder.no_proxy()
+    };
+
+    let client = match builder.build() {
+        Ok(c) => c,
+        Err(e) => {
+            return ChannelExitIpInfo {
+                target_id: target.target_id,
+                label: target.label,
+                node_name: target.node_name,
+                port: target.port,
+                ip: None,
+                country: None,
+                city: None,
+                isp: None,
+                latency_ms: None,
+                error: Some(format!("构建探测客户端失败: {e}")),
+                checked_at_ms,
+            };
+        }
+    };
+
+    // Primary: ip-api.com (rich country / city / ISP metadata)
+    let primary_err = match client
+        .get("http://ip-api.com/json/?fields=status,country,city,isp,query&lang=zh-CN")
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => match resp.json::<IpApiResp>().await {
+            Ok(data) if data.status.as_deref() == Some("success") && data.query.is_some() => {
+                let latency_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                return ChannelExitIpInfo {
+                    target_id: target.target_id,
+                    label: target.label,
+                    node_name: target.node_name,
+                    port: target.port,
+                    ip: data.query,
+                    country: data.country.filter(|s| !s.trim().is_empty()),
+                    city: data.city.filter(|s| !s.trim().is_empty()),
+                    isp: data.isp.filter(|s| !s.trim().is_empty()),
+                    latency_ms: Some(latency_ms),
+                    error: None,
+                    checked_at_ms,
+                };
+            }
+            Ok(_) => "ip-api 返回非成功状态".to_string(),
+            Err(e) => format!("解析 ip-api 响应失败: {e}"),
+        },
+        Ok(resp) => format!("ip-api HTTP {}", resp.status().as_u16()),
+        Err(e) => format!("连接失败: {e}"),
+    };
+
+    // Fallback: api.ipify.org
+    let fb_start = Instant::now();
+    match client
+        .get("https://api.ipify.org?format=json")
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => match resp.json::<IpifyResp>().await {
+            Ok(data) => {
+                let latency_ms = fb_start.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                ChannelExitIpInfo {
+                    target_id: target.target_id,
+                    label: target.label,
+                    node_name: target.node_name,
+                    port: target.port,
+                    ip: Some(data.ip),
+                    country: None,
+                    city: None,
+                    isp: None,
+                    latency_ms: Some(latency_ms),
+                    error: None,
+                    checked_at_ms,
+                }
+            }
+            Err(e) => ChannelExitIpInfo {
+                target_id: target.target_id,
+                label: target.label,
+                node_name: target.node_name,
+                port: target.port,
+                ip: None,
+                country: None,
+                city: None,
+                isp: None,
+                latency_ms: None,
+                error: Some(format!("{primary_err}; 备用接口解析失败: {e}")),
+                checked_at_ms,
+            },
+        },
+        Ok(resp) => ChannelExitIpInfo {
+            target_id: target.target_id,
+            label: target.label,
+            node_name: target.node_name,
+            port: target.port,
+            ip: None,
+            country: None,
+            city: None,
+            isp: None,
+            latency_ms: None,
+            error: Some(format!(
+                "{primary_err}; 备用接口 HTTP {}",
+                resp.status().as_u16()
+            )),
+            checked_at_ms,
+        },
+        Err(e) => ChannelExitIpInfo {
+            target_id: target.target_id,
+            label: target.label,
+            node_name: target.node_name,
+            port: target.port,
+            ip: None,
+            country: None,
+            city: None,
+            isp: None,
+            latency_ms: None,
+            error: Some(format!("{primary_err}; 备用接口失败: {e}")),
+            checked_at_ms,
+        },
+    }
+}
+
+#[tauri::command]
+pub async fn check_exit_ips(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<ChannelExitIpInfo>, String> {
+    let persisted = state.persisted_clone();
+    let mihomo_running = state
+        .mihomo
+        .controller
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .is_some();
+    let statuses = state.channel_statuses().await;
+
+    let mut targets: Vec<ExitIpTarget> = Vec::new();
+    targets.push(ExitIpTarget {
+        target_id: "direct".to_string(),
+        label: "本机直连".to_string(),
+        node_name: None,
+        port: None,
+    });
+
+    if mihomo_running {
+        let main_node = persisted
+            .strategy_channels
+            .iter()
+            .filter(|c| c.enabled && matches!(c.channel_kind, ChannelKind::MainPort))
+            .find_map(|c| {
+                statuses
+                    .get(&c.id)
+                    .and_then(|st| st.selected_node.clone())
+                    .filter(|n| n != "REJECT")
+            });
+        targets.push(ExitIpTarget {
+            target_id: "main_port".to_string(),
+            label: "主策略端口".to_string(),
+            node_name: main_node,
+            port: Some(persisted.settings.main_proxy_port),
+        });
+
+        for ch in persisted.strategy_channels.iter().filter(|c| c.enabled) {
+            if let ChannelKind::StandalonePort { port, .. } = &ch.channel_kind {
+                let node_name = statuses
+                    .get(&ch.id)
+                    .and_then(|st| st.selected_node.clone());
+                targets.push(ExitIpTarget {
+                    target_id: ch.id.clone(),
+                    label: ch.name.clone(),
+                    node_name,
+                    port: Some(*port),
+                });
+            }
+        }
+    }
+
+    let sem = Arc::new(Semaphore::new(6));
+    let mut handles = Vec::with_capacity(targets.len());
+    for (idx, target) in targets.into_iter().enumerate() {
+        let permit_sem = Arc::clone(&sem);
+        handles.push(tokio::spawn(async move {
+            let _permit = permit_sem.acquire().await;
+            (idx, probe_single_exit_ip(target).await)
+        }));
+    }
+
+    let mut indexed_results: Vec<(usize, ChannelExitIpInfo)> = Vec::with_capacity(handles.len());
+    for h in handles {
+        if let Ok(item) = h.await {
+            indexed_results.push(item);
+        }
+    }
+    indexed_results.sort_by_key(|(idx, _)| *idx);
+    let results: Vec<ChannelExitIpInfo> = indexed_results.into_iter().map(|(_, r)| r).collect();
+
+    state.logs.info(
+        "mihomo",
+        format!("已完成 {} 个出口 IP 检测", results.len()),
+    );
+
+    Ok(results)
+}
+
+#[tauri::command]
+pub async fn get_mihomo_connections(
+    state: State<'_, Arc<AppState>>,
+) -> Result<MihomoConnectionsSnapshot, String> {
+    let controller = {
+        state
+            .mihomo
+            .controller
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    };
+
+    let Some(ctrl) = controller else {
+        return Ok(MihomoConnectionsSnapshot::default());
+    };
+
+    ctrl.get_connections().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn close_mihomo_connection(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<(), String> {
+    let controller = {
+        state
+            .mihomo
+            .controller
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    };
+
+    let Some(ctrl) = controller else {
+        return Err("Mihomo 内核未运行".to_string());
+    };
+
+    ctrl.close_connection(&id)
+        .await
+        .map_err(|e| e.to_string())?;
+    state.logs.info("mihomo", format!("已手动断开连接 {id}"));
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn close_all_mihomo_connections(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let controller = {
+        state
+            .mihomo
+            .controller
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    };
+
+    let Some(ctrl) = controller else {
+        return Err("Mihomo 内核未运行".to_string());
+    };
+
+    ctrl.close_all_connections()
+        .await
+        .map_err(|e| e.to_string())?;
+    state.logs.info("mihomo", "已手动断开全部活跃连接");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_traffic_history(state: State<'_, Arc<AppState>>) -> Result<Vec<TrafficSample>, String> {
+    Ok(state.traffic_history())
 }

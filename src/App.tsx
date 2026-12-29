@@ -6,6 +6,7 @@ import type {
   AppGroup,
   AppSettings,
   AppStateSnapshot,
+  ChannelExitIpInfo,
   ChannelRuntimeStatus,
   ChannelsTab,
   DiscoveryMode,
@@ -18,6 +19,7 @@ import type {
   RuleType,
   StrategyChannel,
   SubscriptionSummaryWithRaw,
+  TrafficSample,
   UnifiedNodeInfo,
 } from "./types/ipc";
 import { Sidebar, getNavItems } from "./components/Sidebar";
@@ -30,7 +32,9 @@ import { DiscoveryPage } from "./pages/DiscoveryPage";
 import { ExternalPortsPage } from "./pages/ExternalPortsPage";
 import { StrategyChannelsPage } from "./pages/StrategyChannelsPage";
 import { SubscriptionsPage } from "./pages/SubscriptionsPage";
+import { ConnectionsPage } from "./pages/ConnectionsPage";
 import { PacTesterPage } from "./pages/PacTesterPage";
+import { LogsPage } from "./pages/LogsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 
 const INITIAL_CAPABILITIES: AppCapabilities = {
@@ -72,6 +76,9 @@ export default function App() {
   const [nodes, setNodes] = useState<UnifiedNodeInfo[]>([]);
   const [channelStatuses, setChannelStatuses] = useState<Record<string, ChannelRuntimeStatus>>({});
   const [mihomoStatus, setMihomoStatus] = useState<MihomoRuntimeStatus | null>(null);
+  const [exitIps, setExitIps] = useState<ChannelExitIpInfo[]>([]);
+  const [checkingExitIps, setCheckingExitIps] = useState(false);
+  const [trafficHistory, setTrafficHistory] = useState<TrafficSample[]>([]);
 
   // Discovery probe results
   const [probeResult, setProbeResult] = useState<DiscoveryProbeResult | null>(null);
@@ -174,11 +181,34 @@ export default function App() {
 
   // Guard invalid page if edition changes
   useEffect(() => {
-    if (!hasEmbeddedCore && (activePage === "channels" || activePage === "subs")) {
+    if (
+      !hasEmbeddedCore &&
+      (activePage === "channels" || activePage === "subs" || activePage === "connections")
+    ) {
       setActivePage("overview");
     } else if (hasEmbeddedCore && activePage === "ports") {
       setActivePage("overview");
     }
+  }, [hasEmbeddedCore, activePage]);
+
+  // Poll traffic history for Overview mini-card when in MeiRoute overview
+  useEffect(() => {
+    if (!hasEmbeddedCore || activePage !== "overview") return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const hist = await api.getTrafficHistory();
+        if (!cancelled) setTrafficHistory(hist);
+      } catch {
+        // ignore transient polling errors
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [hasEmbeddedCore, activePage]);
 
   // Poll discovery status every 1s while active
@@ -539,6 +569,20 @@ export default function App() {
     }
   };
 
+  const handleCheckExitIps = async () => {
+    setCheckingExitIps(true);
+    try {
+      const results = await api.checkExitIps();
+      setExitIps(results);
+      const okCount = results.filter((r) => Boolean(r.ip)).length;
+      notify("success", `出口 IP 检测完成（${okCount}/${results.length} 可达）`);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingExitIps(false);
+    }
+  };
+
   const handleImportJson = async (json: string) => {
     const next = await api.importConfigJson(json);
     setSnapshot(next);
@@ -638,7 +682,7 @@ export default function App() {
           {/* Independent Scrolling Main Content */}
           <main
             className={`min-h-0 flex-1 ${
-              activePage === "rules"
+              activePage === "rules" || activePage === "logs"
                 ? "overflow-hidden p-4"
                 : "overflow-y-auto p-4 md:p-5"
             }`}
@@ -649,6 +693,10 @@ export default function App() {
                 snapshot={snapshot}
                 mihomoStatus={mihomoStatus}
                 channelStatuses={channelStatuses}
+                exitIps={exitIps}
+                checkingExitIps={checkingExitIps}
+                trafficHistory={trafficHistory}
+                onCheckExitIps={handleCheckExitIps}
                 onToggleSysProxy={handleToggleSysProxy}
                 onQuickAddRule={handleQuickAddRule}
                 onCheckConflict={handleCheckConflict}
@@ -699,6 +747,9 @@ export default function App() {
                 channelStatuses={channelStatuses}
                 subscriptions={subscriptions}
                 nodes={nodes}
+                exitIps={exitIps}
+                checkingExitIps={checkingExitIps}
+                onCheckExitIps={handleCheckExitIps}
                 onSaveChannels={handleSaveChannels}
                 onSaveSettings={handleSaveSettings}
                 onEvaluateChannels={handleEvaluateChannels}
@@ -720,6 +771,17 @@ export default function App() {
               />
             )}
 
+            {activePage === "connections" && hasEmbeddedCore && (
+              <ConnectionsPage
+                mihomoRunning={Boolean(mihomoStatus?.running)}
+                onFetchConnections={api.getMihomoConnections}
+                onFetchTrafficHistory={api.getTrafficHistory}
+                onCloseConnection={api.closeMihomoConnection}
+                onCloseAllConnections={api.closeAllMihomoConnections}
+                onNotify={notify}
+              />
+            )}
+
             {activePage === "pac" && (
               <PacTesterPage
                 pacRevision={snapshot.pac_revision}
@@ -727,6 +789,15 @@ export default function App() {
                 onLoadPacScript={api.previewPac}
                 onLoadStructuredPreview={api.getPacStructuredPreview}
                 onEvaluateUrl={api.evaluatePacUrl}
+                onNotify={notify}
+              />
+            )}
+
+            {activePage === "logs" && (
+              <LogsPage
+                hasEmbeddedCore={hasEmbeddedCore}
+                onFetchLogs={api.getAppLogs}
+                onClearLogs={api.clearAppLogs}
                 onNotify={notify}
               />
             )}

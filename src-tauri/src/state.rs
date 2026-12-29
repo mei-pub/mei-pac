@@ -1,6 +1,7 @@
 use crate::discovery::{
     DiscoverySessionHandle, ProbeSuggestion, WildcardSuggestion,
 };
+use crate::logs::AppLogBuffer;
 use crate::model::{
     AppGroup, AppSettings, DiscoveryMode, ExternalPortConfig, PersistedState, PresetGroup,
     ProxyMode, ProxyProtocol, RuleAction, RuleItem, RuleSource, RuleType,
@@ -31,7 +32,7 @@ use crate::core_mihomo::{
 #[cfg(feature = "core-mihomo")]
 use crate::model::ChannelKind;
 #[cfg(feature = "core-mihomo")]
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 #[cfg(feature = "core-mihomo")]
 use std::time::Duration;
 
@@ -131,6 +132,36 @@ pub struct MihomoRuntimeStatus {
 }
 
 #[cfg(feature = "core-mihomo")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelExitIpInfo {
+    pub target_id: String,
+    pub label: String,
+    pub node_name: Option<String>,
+    pub port: Option<u16>,
+    pub ip: Option<String>,
+    pub country: Option<String>,
+    pub city: Option<String>,
+    pub isp: Option<String>,
+    pub latency_ms: Option<u32>,
+    pub error: Option<String>,
+    pub checked_at_ms: u64,
+}
+
+#[cfg(feature = "core-mihomo")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrafficSample {
+    pub timestamp_ms: u64,
+    pub up_bps: u64,
+    pub down_bps: u64,
+    pub upload_total: u64,
+    pub download_total: u64,
+    pub memory_bytes: u64,
+}
+
+#[cfg(feature = "core-mihomo")]
+const MAX_TRAFFIC_SAMPLES: usize = 60;
+
+#[cfg(feature = "core-mihomo")]
 pub struct MihomoRuntimeState {
     pub subscriptions: StdRwLock<Vec<SubscriptionRecord>>,
     pub controller: StdMutex<Option<Arc<MihomoController>>>,
@@ -141,6 +172,8 @@ pub struct MihomoRuntimeState {
     pub binary_path: StdRwLock<Option<String>>,
     pub last_error: StdRwLock<Option<String>>,
     pub node_delays: Arc<StdRwLock<HashMap<String, u32>>>,
+    pub traffic_history: Arc<StdRwLock<VecDeque<TrafficSample>>>,
+    pub traffic_sampler: StdMutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 #[cfg(feature = "core-mihomo")]
@@ -158,6 +191,8 @@ impl MihomoRuntimeState {
             ),
             last_error: StdRwLock::new(None),
             node_delays: Arc::new(StdRwLock::new(HashMap::new())),
+            traffic_history: Arc::new(StdRwLock::new(VecDeque::with_capacity(MAX_TRAFFIC_SAMPLES))),
+            traffic_sampler: StdMutex::new(None),
         }
     }
 }
@@ -264,6 +299,7 @@ pub fn pick_free_loopback_port(preferred: u16) -> u16 {
 pub struct AppState {
     pub data_dir: PathBuf,
     pub log_dir: PathBuf,
+    pub logs: Arc<AppLogBuffer>,
     pub storage: Storage,
     pub presets: Vec<PresetGroup>,
     pub persisted: StdRwLock<PersistedState>,
@@ -325,12 +361,15 @@ impl AppState {
         let _ = std::fs::create_dir_all(&data_dir);
         let _ = std::fs::create_dir_all(&log_dir);
 
+        let logs = Arc::new(AppLogBuffer::default());
         let storage = Storage::new(&data_dir);
         let persisted = Storage::load(&data_dir).unwrap_or_default();
         let presets = load_bundled_presets().map(|b| b.groups).unwrap_or_default();
 
         let mut sysproxy_mgr = SysProxyManager::new_platform(data_dir.clone());
-        let _ = sysproxy_mgr.recover_if_crashed();
+        if let Ok(true) = sysproxy_mgr.recover_if_crashed() {
+            logs.warn("sysproxy", "检测到上次异常退出残留，已自动还原系统代理快照");
+        }
 
         let initial_input = build_pac_compile_input(&presets, &persisted, None);
         let pac_state = SharedPacState::new(initial_input);
@@ -342,6 +381,11 @@ impl AppState {
         )
         .await
         .map_err(|e| e.to_string())?;
+        let actual_pac_port = pac_handle.port();
+        logs.info(
+            "pac",
+            format!("本地 PAC 服务已启动，监听端口 :{actual_pac_port}"),
+        );
 
         #[cfg(feature = "core-mihomo")]
         let mihomo = MihomoRuntimeState::new(load_subscriptions(&data_dir));
@@ -349,6 +393,7 @@ impl AppState {
         let state = Arc::new(Self {
             data_dir,
             log_dir,
+            logs,
             storage,
             presets,
             persisted: StdRwLock::new(persisted),
@@ -359,6 +404,7 @@ impl AppState {
             #[cfg(feature = "core-mihomo")]
             mihomo,
         });
+        state.logs.info("app", "应用初始化完成");
 
         #[cfg(feature = "core-mihomo")]
         {
@@ -425,8 +471,10 @@ impl AppState {
 
     pub fn reconcile_pac_and_sysproxy(&self) {
         let input = self.current_pac_compile_input();
-        let _rev = self.pac_state.update(input);
+        let rev = self.pac_state.update(input);
         let (pac_url, _) = self.pac_url_and_port();
+        self.logs
+            .info("pac", format!("PAC 脚本已热更新至 rev #{rev}"));
         let mut sp = self.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
         let _ = sp.refresh_pac_url(&pac_url);
     }
@@ -503,6 +551,8 @@ impl AppState {
             state.proxy_mode = mode;
             self.storage.save(&state).map_err(|e| e.to_string())?;
         }
+        self.logs
+            .info("app", format!("代理模式已切换为 {:?}", mode));
         self.reconcile_pac_and_sysproxy();
         Ok(self.snapshot())
     }
@@ -516,6 +566,12 @@ impl AppState {
             } else {
                 sp.restore_snapshot().map_err(|e| e.to_string())?;
             }
+        }
+        if enabled {
+            self.logs
+                .info("sysproxy", format!("已开启系统 PAC 接管: {pac_url}"));
+        } else {
+            self.logs.info("sysproxy", "已停用系统 PAC 并还原代理快照");
         }
         Ok(self.snapshot())
     }
@@ -985,19 +1041,22 @@ impl AppState {
             return Err(msg);
         }
 
-        let controller = match MihomoController::start(
+        let controller = match MihomoController::start_with_logs(
             &binary_path,
             &mihomo_dir,
             &config_path,
             controller_port,
             self.mihomo.controller_secret.clone(),
             Duration::from_secs(10),
+            Some(Arc::clone(&self.logs)),
         )
         .await
         {
             Ok(ctrl) => Arc::new(ctrl),
             Err(err) => {
                 let msg = err.to_string();
+                self.logs
+                    .error("mihomo", format!("内置内核启动失败: {msg}"));
                 *self
                     .mihomo
                     .last_error
@@ -1008,6 +1067,18 @@ impl AppState {
         };
 
         let version = controller.get_version().await.ok();
+        self.logs.info(
+            "mihomo",
+            format!(
+                "内置内核已启动{}，主端口 :{}，控制器 127.0.0.1:{}",
+                version
+                    .as_deref()
+                    .map(|v| format!(" ({v})"))
+                    .unwrap_or_default(),
+                state.settings.main_proxy_port,
+                controller_port
+            ),
+        );
         let interval_secs = compute_scheduler_interval_secs(&state.strategy_channels);
         let scheduler = Arc::new(StrategyScheduler::start_with_shared_delays(
             Arc::clone(&controller),
@@ -1019,6 +1090,54 @@ impl AppState {
             },
             Arc::clone(&self.mihomo.node_delays),
         ));
+
+        // Spawn 1s real-time traffic sampler (60s ring buffer)
+        let sampler_ctrl = Arc::clone(&controller);
+        let sampler_hist = Arc::clone(&self.mihomo.traffic_history);
+        let sampler_handle = tokio::spawn(async move {
+            let mut prev_up: Option<u64> = None;
+            let mut prev_down: Option<u64> = None;
+            let mut prev_ts: Option<u64> = None;
+            let mut interval = tokio::time::interval(Duration::from_secs(1));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+            loop {
+                interval.tick().await;
+                if let Ok(snap) = sampler_ctrl.get_connections().await {
+                    let ts = now_ms();
+                    let (up_bps, down_bps) = match (prev_up, prev_down, prev_ts) {
+                        (Some(pu), Some(pd), Some(pt)) => {
+                            let dt_ms = ts.saturating_sub(pt).max(1);
+                            let du = snap.upload_total.saturating_sub(pu);
+                            let dd = snap.download_total.saturating_sub(pd);
+                            (
+                                du.saturating_mul(1000) / dt_ms,
+                                dd.saturating_mul(1000) / dt_ms,
+                            )
+                        }
+                        _ => (0, 0),
+                    };
+                    prev_up = Some(snap.upload_total);
+                    prev_down = Some(snap.download_total);
+                    prev_ts = Some(ts);
+
+                    let sample = TrafficSample {
+                        timestamp_ms: ts,
+                        up_bps,
+                        down_bps,
+                        upload_total: snap.upload_total,
+                        download_total: snap.download_total,
+                        memory_bytes: snap.memory,
+                    };
+
+                    let mut hist = sampler_hist.write().unwrap_or_else(|p| p.into_inner());
+                    if hist.len() >= MAX_TRAFFIC_SAMPLES {
+                        hist.pop_front();
+                    }
+                    hist.push_back(sample);
+                }
+            }
+        });
 
         {
             *self
@@ -1046,6 +1165,15 @@ impl AppState {
                 .scheduler
                 .lock()
                 .unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&scheduler));
+            if let Some(old_sampler) = self
+                .mihomo
+                .traffic_sampler
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .replace(sampler_handle)
+            {
+                old_sampler.abort();
+            }
         }
 
         // Trigger an initial non-blocking evaluation so latencies and optimal nodes populate immediately.
@@ -1059,6 +1187,15 @@ impl AppState {
 
     #[cfg(feature = "core-mihomo")]
     pub fn stop_mihomo(&self) -> MihomoRuntimeStatus {
+        if let Some(handle) = self
+            .mihomo
+            .traffic_sampler
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            handle.abort();
+        }
         if let Some(sched) = self
             .mihomo
             .scheduler
@@ -1076,6 +1213,7 @@ impl AppState {
             .take()
         {
             let _ = ctrl.stop();
+            self.logs.info("mihomo", "内置内核已停止");
         }
         *self
             .mihomo
@@ -1151,6 +1289,8 @@ impl AppState {
             .map_err(|e| format!("failed to write mihomo config: {e}"))?;
 
         if let Err(err) = ctrl.reload_config(&config_path).await {
+            self.logs
+                .error("mihomo", format!("内核配置热重载失败: {err}"));
             *self
                 .mihomo
                 .last_error
@@ -1158,6 +1298,7 @@ impl AppState {
                 .unwrap_or_else(|p| p.into_inner()) = Some(err.to_string());
             return Err(err.to_string());
         }
+        self.logs.info("mihomo", "内核配置已热重载");
         *self
             .mihomo
             .last_error
@@ -1261,8 +1402,20 @@ impl AppState {
         }
     }
 
+    #[cfg(feature = "core-mihomo")]
+    pub fn traffic_history(&self) -> Vec<TrafficSample> {
+        self.mihomo
+            .traffic_history
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .cloned()
+            .collect()
+    }
+
     /// Idempotent synchronous cleanup invoked on safe quit and app exit.
     pub fn shutdown_cleanup(&self) {
+        self.logs.info("app", "正在执行安全退出清理");
         // 1. Stop active discovery session if any
         if let Some(handle) = self
             .discovery
@@ -1292,6 +1445,15 @@ impl AppState {
         // 4. Stop Mihomo scheduler and sidecar process (Full edition only)
         #[cfg(feature = "core-mihomo")]
         {
+            if let Some(handle) = self
+                .mihomo
+                .traffic_sampler
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+            {
+                handle.abort();
+            }
             if let Some(sched) = self
                 .mihomo
                 .scheduler

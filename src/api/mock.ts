@@ -1,14 +1,18 @@
 import type {
+  ActiveConnectionInfo,
   AppCapabilities,
   AppGroup,
   AppSettings,
   AppStateSnapshot,
+  ChannelExitIpInfo,
   ChannelRuntimeStatus,
   DiscoveryMode,
   DiscoveryProbeResult,
   DiscoveryStatus,
   ExternalPortConfig,
+  LogEntry,
   ManualProxyConflict,
+  MihomoConnectionsSnapshot,
   MihomoRuntimeStatus,
   PacEvalResult,
   PacPreviewRule,
@@ -19,6 +23,7 @@ import type {
   RuleType,
   StrategyChannel,
   SubscriptionSummaryWithRaw,
+  TrafficSample,
   UnifiedNodeInfo,
 } from "../types/ipc";
 
@@ -447,6 +452,144 @@ let mockChannelStatuses: Record<string, ChannelRuntimeStatus> = {
     last_evaluated_unix: Math.floor(Date.now() / 1000),
   },
 };
+
+let mockLogSeq = 10;
+let mockLogs: LogEntry[] = [
+  {
+    id: 1,
+    timestamp_ms: Date.now() - 45000,
+    level: "info",
+    source: "app",
+    message: "应用初始化完成",
+  },
+  {
+    id: 2,
+    timestamp_ms: Date.now() - 44000,
+    level: "info",
+    source: "pac",
+    message: "本地 PAC 服务已启动，监听端口 :17888",
+  },
+  {
+    id: 3,
+    timestamp_ms: Date.now() - 42000,
+    level: "info",
+    source: "sysproxy",
+    message: "已开启系统 PAC 接管: http://127.0.0.1:17888/proxy.pac?rev=3",
+  },
+  ...(HAS_EMBEDDED_CORE
+    ? [
+        {
+          id: 4,
+          timestamp_ms: Date.now() - 40000,
+          level: "info",
+          source: "mihomo",
+          message: "内置内核已启动 (v1.19.10)，主端口 :17890，控制器 127.0.0.1:19090",
+        },
+        {
+          id: 5,
+          timestamp_ms: Date.now() - 32000,
+          level: "info",
+          source: "mihomo",
+          message: "RESTful API listening at: 127.0.0.1:19090",
+        },
+        {
+          id: 6,
+          timestamp_ms: Date.now() - 18000,
+          level: "warn",
+          source: "mihomo",
+          message: "Proxy sub-delta::DE-Frankfurt-01 latency elevated (214ms)",
+        },
+      ]
+    : []),
+  {
+    id: 7,
+    timestamp_ms: Date.now() - 6000,
+    level: "debug",
+    source: "pac",
+    message: "PAC 脚本已热更新至 rev #3",
+  },
+];
+
+let mockUploadTotal = 184 * 1024 * 1024;
+let mockDownloadTotal = 1420 * 1024 * 1024;
+let mockTrafficHistory: TrafficSample[] = Array.from({ length: 40 }, (_, i) => {
+  const down = Math.floor(120_000 + Math.sin(i * 0.4) * 90_000 + Math.random() * 60_000);
+  const up = Math.floor(24_000 + Math.cos(i * 0.35) * 15_000 + Math.random() * 12_000);
+  return {
+    timestamp_ms: Date.now() - (40 - i) * 1000,
+    up_bps: Math.max(2048, up),
+    down_bps: Math.max(8192, down),
+    upload_total: mockUploadTotal - (40 - i) * 28_000,
+    download_total: mockDownloadTotal - (40 - i) * 180_000,
+    memory_bytes: 38 * 1024 * 1024 + (i % 5) * 512 * 1024,
+  };
+});
+
+let mockConnections: ActiveConnectionInfo[] = [
+  {
+    id: "conn-gh-01",
+    host: "api.github.com",
+    dst_port: "443",
+    network: "tcp",
+    rule: "DOMAIN-SUFFIX (github.com)",
+    chains: ["sub-alpha::HK-IEPL-01", "ch-main-fast"],
+    upload: 48_200,
+    download: 612_400,
+    start: new Date(Date.now() - 95_000).toISOString(),
+  },
+  {
+    id: "conn-ai-02",
+    host: "api.openai.com",
+    dst_port: "443",
+    network: "tcp",
+    rule: "DOMAIN-SUFFIX (openai.com)",
+    chains: ["sub-alpha::US-LosAngeles-01", "ch-main-ai"],
+    upload: 124_800,
+    download: 1_942_000,
+    start: new Date(Date.now() - 42_000).toISOString(),
+  },
+  {
+    id: "conn-cl-03",
+    host: "claude.ai",
+    dst_port: "443",
+    network: "tcp",
+    rule: "DOMAIN-SUFFIX (claude.ai)",
+    chains: ["sub-alpha::US-LosAngeles-01", "ch-main-ai"],
+    upload: 31_400,
+    download: 428_900,
+    start: new Date(Date.now() - 18_000).toISOString(),
+  },
+  {
+    id: "conn-gg-04",
+    host: "www.googleapis.com",
+    dst_port: "443",
+    network: "udp",
+    rule: "DOMAIN-SUFFIX (googleapis.com)",
+    chains: ["sub-alpha::JP-Tokyo-02", "ch-stand-browser"],
+    upload: 16_100,
+    download: 284_300,
+    start: new Date(Date.now() - 12_000).toISOString(),
+  },
+];
+
+function tickMockTraffic() {
+  if (!mockMihomoRunning) return;
+  const down = Math.floor(80_000 + Math.random() * 420_000);
+  const up = Math.floor(12_000 + Math.random() * 85_000);
+  mockDownloadTotal += down;
+  mockUploadTotal += up;
+  mockTrafficHistory = [
+    ...mockTrafficHistory.slice(-59),
+    {
+      timestamp_ms: Date.now(),
+      up_bps: up,
+      down_bps: down,
+      upload_total: mockUploadTotal,
+      download_total: mockDownloadTotal,
+      memory_bytes: 39 * 1024 * 1024 + Math.floor(Math.random() * 3 * 1024 * 1024),
+    },
+  ];
+}
 
 function allGroups(): AppGroup[] {
   return [...mockPresetGroups, ...mockState.custom_groups];
@@ -1134,5 +1277,135 @@ export const mockBackend = {
       return { ...n, delay_ms: measured };
     });
     return measured;
+  },
+
+  async getAppLogs(params?: {
+    level?: string | null;
+    source?: string | null;
+    search?: string | null;
+    limit?: number | null;
+  }): Promise<LogEntry[]> {
+    const lvl = params?.level?.trim().toLowerCase();
+    const src = params?.source?.trim().toLowerCase();
+    const kw = params?.search?.trim().toLowerCase();
+    let list = mockLogs.filter((entry) => {
+      if (lvl && lvl !== "all" && entry.level !== lvl) return false;
+      if (src && src !== "all" && entry.source !== src) return false;
+      if (kw && !entry.message.toLowerCase().includes(kw) && !entry.source.toLowerCase().includes(kw)) {
+        return false;
+      }
+      return true;
+    });
+    if (params?.limit != null && list.length > params.limit) {
+      list = list.slice(list.length - params.limit);
+    }
+    return structuredClone(list);
+  },
+
+  async clearAppLogs(): Promise<void> {
+    mockLogs = [
+      {
+        id: ++mockLogSeq,
+        timestamp_ms: Date.now(),
+        level: "info",
+        source: "app",
+        message: "日志缓冲已清空",
+      },
+    ];
+  },
+
+  async checkExitIps(): Promise<ChannelExitIpInfo[]> {
+    const now = Date.now();
+    const results: ChannelExitIpInfo[] = [
+      {
+        target_id: "direct",
+        label: "本机直连",
+        node_name: null,
+        port: null,
+        ip: "114.242.198.42",
+        country: "中国",
+        city: "北京",
+        isp: "China Unicom",
+        latency_ms: 28,
+        error: null,
+        checked_at_ms: now,
+      },
+    ];
+    if (mockMihomoRunning) {
+      results.push({
+        target_id: "main_port",
+        label: "主策略端口",
+        node_name: "sub-alpha::HK-IEPL-01",
+        port: mockState.settings.main_proxy_port,
+        ip: "203.198.74.115",
+        country: "中国香港",
+        city: "香港",
+        isp: "HKT Limited",
+        latency_ms: 46,
+        error: null,
+        checked_at_ms: now,
+      });
+      for (const ch of mockState.strategy_channels) {
+        if (!ch.enabled || ch.channel_kind.type !== "standalone_port") continue;
+        const st = mockChannelStatuses[ch.id];
+        const isJp = (st?.selected_node ?? "").includes("JP");
+        results.push({
+          target_id: ch.id,
+          label: ch.name,
+          node_name: st?.selected_node ?? null,
+          port: ch.channel_kind.port,
+          ip: isJp ? "103.152.220.88" : "185.220.101.64",
+          country: isJp ? "日本" : "德国",
+          city: isJp ? "东京" : "法兰克福",
+          isp: isJp ? "NTT Communications" : "Hetzner Online",
+          latency_ms: isJp ? 82 : 216,
+          error: null,
+          checked_at_ms: now,
+        });
+      }
+    }
+    return results;
+  },
+
+  async getMihomoConnections(): Promise<MihomoConnectionsSnapshot> {
+    if (!mockMihomoRunning) {
+      return { download_total: 0, upload_total: 0, memory: 0, connections: [] };
+    }
+    tickMockTraffic();
+    const last = mockTrafficHistory[mockTrafficHistory.length - 1];
+    return {
+      download_total: mockDownloadTotal,
+      upload_total: mockUploadTotal,
+      memory: last?.memory_bytes ?? 39 * 1024 * 1024,
+      connections: structuredClone(mockConnections),
+    };
+  },
+
+  async closeMihomoConnection(id: string): Promise<void> {
+    mockConnections = mockConnections.filter((c) => c.id !== id);
+    mockLogs.push({
+      id: ++mockLogSeq,
+      timestamp_ms: Date.now(),
+      level: "info",
+      source: "mihomo",
+      message: `已手动断开连接 ${id}`,
+    });
+  },
+
+  async closeAllMihomoConnections(): Promise<void> {
+    mockConnections = [];
+    mockLogs.push({
+      id: ++mockLogSeq,
+      timestamp_ms: Date.now(),
+      level: "info",
+      source: "mihomo",
+      message: "已手动断开全部活跃连接",
+    });
+  },
+
+  async getTrafficHistory(): Promise<TrafficSample[]> {
+    if (!mockMihomoRunning) return [];
+    tickMockTraffic();
+    return structuredClone(mockTrafficHistory);
   },
 };
