@@ -3,8 +3,8 @@ use crate::discovery::{
 };
 use crate::logs::AppLogBuffer;
 use crate::model::{
-    AppGroup, AppSettings, DiscoveryMode, ExternalPortConfig, PersistedState, PresetGroup,
-    ProxyMode, ProxyProtocol, RuleAction, RuleItem, RuleSource, RuleType,
+    AppGroup, AppSettings, DiscoveryMode, ExternalPortConfig, NetworkTakeoverMode, PersistedState,
+    PresetGroup, ProxyMode, ProxyProtocol, RuleAction, RuleItem, RuleSource, RuleType,
 };
 use crate::pac::{
     DiagnosticState, PacCompileInput, PacServer, PacServerHandle, ProxyTarget, SharedPacState,
@@ -26,8 +26,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(feature = "core-mihomo")]
 use crate::core_mihomo::{
     build_unified_node_pool, compute_scheduler_interval_secs, generate_controller_secret,
-    generate_mihomo_config, ChannelRuntimeStatus, MihomoController, SchedulerConfig,
-    StrategyScheduler, SubscriptionRecord, SubscriptionUserinfo, UnifiedNodePool,
+    generate_mihomo_config_with_options, ChannelRuntimeStatus, MihomoController,
+    MihomoExtraOptions, SchedulerConfig, StrategyScheduler, SubscriptionRecord,
+    SubscriptionUserinfo, UnifiedNodePool,
 };
 #[cfg(feature = "core-mihomo")]
 use crate::model::ChannelKind;
@@ -85,6 +86,7 @@ pub struct SubscriptionSummaryWithRaw {
     pub manual_quota_gb: Option<f64>,
     pub remaining_gb: Option<f64>,
     pub last_updated: Option<u64>,
+    pub update_interval_mins: Option<u64>,
 }
 
 #[cfg(feature = "core-mihomo")]
@@ -101,6 +103,7 @@ impl SubscriptionSummaryWithRaw {
             manual_quota_gb: rec.manual_quota_gb,
             remaining_gb: rec.effective_remaining_gb(),
             last_updated: rec.last_updated,
+            update_interval_mins: rec.update_interval_mins,
         }
     }
 }
@@ -113,7 +116,30 @@ pub struct UnifiedNodeInfo {
     pub subscription_name: String,
     pub original_name: String,
     pub node_type: String,
+    pub server: Option<String>,
+    pub port: Option<u16>,
+    pub udp: Option<bool>,
     pub delay_ms: Option<u32>,
+}
+
+#[cfg(feature = "core-mihomo")]
+pub fn mihomo_extra_options(settings: &AppSettings) -> MihomoExtraOptions {
+    MihomoExtraOptions {
+        tun_enabled: settings.tun_enabled,
+        tun_stack: settings.tun_stack.clone(),
+        tun_dns_hijack: settings.tun_dns_hijack,
+        ipv6_enabled: settings.ipv6_enabled,
+    }
+}
+
+#[cfg(feature = "core-mihomo")]
+fn effective_delay_test_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        crate::model::default_delay_test_url()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 #[cfg(feature = "core-mihomo")]
@@ -475,8 +501,11 @@ impl AppState {
         let (pac_url, _) = self.pac_url_and_port();
         self.logs
             .info("pac", format!("PAC 脚本已热更新至 rev #{rev}"));
-        let mut sp = self.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
-        let _ = sp.refresh_pac_url(&pac_url);
+        let takeover_mode = self.persisted_clone().settings.network_takeover_mode;
+        if takeover_mode == NetworkTakeoverMode::Pac {
+            let mut sp = self.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
+            let _ = sp.refresh_pac_url(&pac_url);
+        }
     }
 
     pub fn discovery_status(&self) -> DiscoveryStatus {
@@ -528,7 +557,11 @@ impl AppState {
         let (sysproxy_status, manual_proxy_conflict) = {
             let sp = self.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
             let status = sp.status().clone();
-            let conflict = sp.check_manual_proxy_conflict().ok().flatten();
+            let conflict = if state.settings.network_takeover_mode == NetworkTakeoverMode::Pac {
+                sp.check_manual_proxy_conflict().ok().flatten()
+            } else {
+                None
+            };
             (status, conflict)
         };
         let discovery_status = self.discovery_status();
@@ -558,20 +591,44 @@ impl AppState {
     }
 
     pub fn set_sysproxy_enabled(&self, enabled: bool) -> Result<AppStateSnapshot, String> {
+        let persisted = self.persisted_clone();
         let (pac_url, _) = self.pac_url_and_port();
+        let proxy_addr = self.active_proxy_addr();
+        let mode = persisted.settings.network_takeover_mode;
+        let bypass = persisted.settings.system_proxy_bypass;
+
         {
             let mut sp = self.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
             if enabled {
-                sp.enable_pac(&pac_url).map_err(|e| e.to_string())?;
+                match mode {
+                    NetworkTakeoverMode::Pac => {
+                        sp.enable_pac(&pac_url).map_err(|e| e.to_string())?;
+                    }
+                    NetworkTakeoverMode::SystemProxy => {
+                        let host = proxy_addr.ip().to_string();
+                        sp.enable_manual_proxy(&host, proxy_addr.port(), &bypass)
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
             } else {
                 sp.restore_snapshot().map_err(|e| e.to_string())?;
             }
         }
         if enabled {
-            self.logs
-                .info("sysproxy", format!("已开启系统 PAC 接管: {pac_url}"));
+            match mode {
+                NetworkTakeoverMode::Pac => {
+                    self.logs
+                        .info("sysproxy", format!("已开启系统 PAC 接管: {pac_url}"));
+                }
+                NetworkTakeoverMode::SystemProxy => {
+                    self.logs.info(
+                        "sysproxy",
+                        format!("已开启系统代理直连: {}:{}", proxy_addr.ip(), proxy_addr.port()),
+                    );
+                }
+            }
         } else {
-            self.logs.info("sysproxy", "已停用系统 PAC 并还原代理快照");
+            self.logs.info("sysproxy", "已停用系统代理接管并还原代理快照");
         }
         Ok(self.snapshot())
     }
@@ -743,9 +800,18 @@ impl AppState {
         let old_settings = self.persisted_clone().settings;
         let need_pac_rebind = old_settings.pac_port != settings.pac_port
             || old_settings.pac_listen_policy != settings.pac_listen_policy;
+        let need_sysproxy_reapply = old_settings.network_takeover_mode
+            != settings.network_takeover_mode
+            || old_settings.system_proxy_bypass != settings.system_proxy_bypass
+            || old_settings.main_proxy_port != settings.main_proxy_port;
         #[cfg(feature = "core-mihomo")]
         let need_mihomo_reload = old_settings.main_proxy_port != settings.main_proxy_port
-            || old_settings.main_proxy_listen_policy != settings.main_proxy_listen_policy;
+            || old_settings.main_proxy_listen_policy != settings.main_proxy_listen_policy
+            || old_settings.tun_enabled != settings.tun_enabled
+            || old_settings.tun_stack != settings.tun_stack
+            || old_settings.tun_dns_hijack != settings.tun_dns_hijack
+            || old_settings.ipv6_enabled != settings.ipv6_enabled
+            || old_settings.delay_test_url != settings.delay_test_url;
 
         if need_pac_rebind {
             let old_actual_port = {
@@ -800,6 +866,32 @@ impl AppState {
 
         self.reconcile_pac_and_sysproxy();
 
+        if need_sysproxy_reapply {
+            let is_active = {
+                let sp = self.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
+                !matches!(sp.status(), SysProxyStatus::Inactive)
+            };
+            if is_active {
+                let current = self.persisted_clone().settings;
+                let (pac_url, _) = self.pac_url_and_port();
+                let proxy_addr = self.active_proxy_addr();
+                let mut sp = self.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
+                match current.network_takeover_mode {
+                    NetworkTakeoverMode::Pac => {
+                        let _ = sp.enable_pac(&pac_url);
+                    }
+                    NetworkTakeoverMode::SystemProxy => {
+                        let host = proxy_addr.ip().to_string();
+                        let _ = sp.enable_manual_proxy(
+                            &host,
+                            proxy_addr.port(),
+                            &current.system_proxy_bypass,
+                        );
+                    }
+                }
+            }
+        }
+
         #[cfg(feature = "core-mihomo")]
         if need_mihomo_reload {
             self.reload_mihomo_if_running().await?;
@@ -831,6 +923,9 @@ impl AppState {
     }
 
     pub fn check_sysproxy_conflict(&self) -> Result<Option<ManualProxyConflict>, String> {
+        if self.persisted_clone().settings.network_takeover_mode != NetworkTakeoverMode::Pac {
+            return Ok(None);
+        }
         let sp = self.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
         sp.check_manual_proxy_conflict().map_err(|e| e.to_string())
     }
@@ -998,7 +1093,8 @@ impl AppState {
         let groups = self.merged_groups(&state);
         let controller_port = pick_free_loopback_port(19090);
 
-        let yaml = match generate_mihomo_config(
+        let extra_opts = mihomo_extra_options(&state.settings);
+        let yaml = match generate_mihomo_config_with_options(
             &pool,
             &state.strategy_channels,
             &groups,
@@ -1006,6 +1102,7 @@ impl AppState {
             state.settings.main_proxy_listen_policy.clone(),
             controller_port,
             &self.mihomo.controller_secret,
+            &extra_opts,
         ) {
             Ok(yaml) => yaml,
             Err(err) => {
@@ -1086,6 +1183,7 @@ impl AppState {
             state.strategy_channels.clone(),
             SchedulerConfig {
                 tick_interval: Duration::from_secs(interval_secs),
+                delay_test_url: effective_delay_test_url(&state.settings.delay_test_url),
                 ..Default::default()
             },
             Arc::clone(&self.mihomo.node_delays),
@@ -1267,10 +1365,14 @@ impl AppState {
             sched
                 .update_inputs(pool.clone(), state.strategy_channels.clone())
                 .await;
+            sched
+                .set_delay_test_url(effective_delay_test_url(&state.settings.delay_test_url))
+                .await;
         }
 
         let controller_port = ctrl.controller_port();
-        let yaml = generate_mihomo_config(
+        let extra_opts = mihomo_extra_options(&state.settings);
+        let yaml = generate_mihomo_config_with_options(
             &pool,
             &state.strategy_channels,
             &groups,
@@ -1278,6 +1380,7 @@ impl AppState {
             state.settings.main_proxy_listen_policy.clone(),
             controller_port,
             &self.mihomo.controller_secret,
+            &extra_opts,
         )
         .map_err(|e| e.to_string())?;
 

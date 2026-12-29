@@ -82,6 +82,35 @@ impl SysProxyDriver for WindowsSysProxyDriver {
         Ok(())
     }
 
+    fn apply_manual_proxy(
+        &self,
+        host: &str,
+        port: u16,
+        bypass: &[String],
+    ) -> Result<(), SysProxyError> {
+        let key = self.open_write()?;
+        delete_value_if_present(&key, "AutoConfigURL")?;
+        key.set_value("ProxyEnable", &1u32)
+            .map_err(map_winreg_error)?;
+        let server = format!("{host}:{port}");
+        key.set_value("ProxyServer", &server)
+            .map_err(map_winreg_error)?;
+        let clean_bypass: Vec<&str> = bypass
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if clean_bypass.is_empty() {
+            delete_value_if_present(&key, "ProxyOverride")?;
+        } else {
+            let override_str = clean_bypass.join(";");
+            key.set_value("ProxyOverride", &override_str)
+                .map_err(map_winreg_error)?;
+        }
+        notify_wininet();
+        Ok(())
+    }
+
     fn refresh_pac(&self, pac_url: &str) -> Result<(), SysProxyError> {
         self.apply_pac(pac_url, false)
     }

@@ -231,6 +231,8 @@ pub fn run() {
         commands::core_cmds::add_subscription_url,
         commands::core_cmds::import_subscription_yaml,
         commands::core_cmds::refresh_subscription,
+        commands::core_cmds::update_subscription_meta,
+        commands::core_cmds::refresh_all_subscriptions,
         commands::core_cmds::delete_subscription,
         commands::core_cmds::set_subscription_manual_quota,
         commands::core_cmds::get_unified_nodes,

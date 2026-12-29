@@ -60,6 +60,21 @@ let mockState: PersistedState = {
     log_level: "info",
     auto_check_update: true,
     discovery_timeout_secs: 180,
+    network_takeover_mode: "pac",
+    system_proxy_bypass: [
+      "localhost",
+      "127.0.0.1",
+      "::1",
+      "10.0.0.0/8",
+      "172.16.0.0/12",
+      "192.168.0.0/16",
+      "*.local",
+    ],
+    tun_enabled: false,
+    tun_stack: "mixed",
+    tun_dns_hijack: true,
+    ipv6_enabled: false,
+    delay_test_url: "https://www.gstatic.com/generate_204",
   },
   preset_overlay: { groups: {} },
   custom_groups: [
@@ -308,6 +323,7 @@ let mockSubscriptions: SubscriptionSummaryWithRaw[] = [
     manual_quota_gb: null,
     remaining_gb: 120.0,
     last_updated: Math.floor(Date.now() / 1000) - 900,
+    update_interval_mins: 720,
   },
   {
     id: "sub-beta",
@@ -325,6 +341,7 @@ let mockSubscriptions: SubscriptionSummaryWithRaw[] = [
     manual_quota_gb: null,
     remaining_gb: 53.0,
     last_updated: Math.floor(Date.now() / 1000) - 3600,
+    update_interval_mins: 1440,
   },
   {
     id: "sub-gamma",
@@ -337,6 +354,7 @@ let mockSubscriptions: SubscriptionSummaryWithRaw[] = [
     manual_quota_gb: 85,
     remaining_gb: 85,
     last_updated: Math.floor(Date.now() / 1000) - 7200,
+    update_interval_mins: null,
   },
   {
     id: "sub-delta",
@@ -354,6 +372,7 @@ let mockSubscriptions: SubscriptionSummaryWithRaw[] = [
     manual_quota_gb: null,
     remaining_gb: 82.0,
     last_updated: Math.floor(Date.now() / 1000) - 1800,
+    update_interval_mins: null,
   },
 ];
 
@@ -364,6 +383,9 @@ let mockNodes: UnifiedNodeInfo[] = [
     subscription_name: "Alpha Cloud 专线",
     original_name: "HK-IEPL-01",
     node_type: "trojan",
+    server: "hk1.alpha.example.net",
+    port: 443,
+    udp: true,
     delay_ms: 42,
   },
   {
@@ -372,6 +394,9 @@ let mockNodes: UnifiedNodeInfo[] = [
     subscription_name: "Alpha Cloud 专线",
     original_name: "JP-Tokyo-02",
     node_type: "vless",
+    server: "jp2.alpha.example.net",
+    port: 8443,
+    udp: true,
     delay_ms: 78,
   },
   {
@@ -380,6 +405,9 @@ let mockNodes: UnifiedNodeInfo[] = [
     subscription_name: "Alpha Cloud 专线",
     original_name: "US-LosAngeles-01",
     node_type: "trojan",
+    server: "us1.alpha.example.net",
+    port: 443,
+    udp: true,
     delay_ms: 146,
   },
   {
@@ -388,6 +416,9 @@ let mockNodes: UnifiedNodeInfo[] = [
     subscription_name: "Beta Transit 节点",
     original_name: "SG-Direct-01",
     node_type: "ss",
+    server: "sg1.beta.example.net",
+    port: 10443,
+    udp: true,
     delay_ms: 68,
   },
   {
@@ -396,6 +427,9 @@ let mockNodes: UnifiedNodeInfo[] = [
     subscription_name: "Gamma Stream",
     original_name: "TW-Media-01",
     node_type: "vmess",
+    server: "tw1.gamma.example.net",
+    port: 443,
+    udp: false,
     delay_ms: 95,
   },
   {
@@ -404,6 +438,9 @@ let mockNodes: UnifiedNodeInfo[] = [
     subscription_name: "Delta Backup",
     original_name: "DE-Frankfurt-01",
     node_type: "hysteria2",
+    server: "de1.delta.example.net",
+    port: 443,
+    udp: true,
     delay_ms: 214,
   },
 ];
@@ -1153,6 +1190,40 @@ export const mockBackend = {
   async refreshSubscription(subId: string): Promise<SubscriptionSummaryWithRaw[]> {
     mockSubscriptions = mockSubscriptions.map((s) =>
       s.id === subId ? { ...s, last_updated: Math.floor(Date.now() / 1000) } : s,
+    );
+    return structuredClone(mockSubscriptions);
+  },
+
+  async updateSubscriptionMeta(params: {
+    subId: string;
+    name: string;
+    url: string | null;
+    enabled: boolean;
+    updateIntervalMins: number | null;
+  }): Promise<SubscriptionSummaryWithRaw[]> {
+    mockSubscriptions = mockSubscriptions.map((s) =>
+      s.id === params.subId
+        ? {
+            ...s,
+            name: params.name.trim() || s.name,
+            url: params.url?.trim() ? params.url.trim() : s.url ? null : null,
+            enabled: params.enabled,
+            update_interval_mins: params.updateIntervalMins,
+          }
+        : s,
+    );
+    mockNodes = mockNodes.map((n) =>
+      n.subscription_id === params.subId
+        ? { ...n, subscription_name: params.name.trim() || n.subscription_name }
+        : n,
+    );
+    return structuredClone(mockSubscriptions);
+  },
+
+  async refreshAllSubscriptions(): Promise<SubscriptionSummaryWithRaw[]> {
+    const now = Math.floor(Date.now() / 1000);
+    mockSubscriptions = mockSubscriptions.map((s) =>
+      s.enabled && s.url ? { ...s, last_updated: now } : s,
     );
     return structuredClone(mockSubscriptions);
   },

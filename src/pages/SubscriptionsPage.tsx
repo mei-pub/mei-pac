@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import {
   Plus,
   FileUp,
@@ -8,9 +8,18 @@ import {
   Gauge,
   Edit3,
   Layers,
+  Copy,
+  Check,
+  Settings2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  ArrowUpDown,
 } from "lucide-react";
 import type { SubscriptionSummaryWithRaw, UnifiedNodeInfo } from "../types/ipc";
-import { Badge, Modal, computeQuotaStats, delayTone } from "../components/UiPrimitives";
+import { Badge, Modal, Switch, computeQuotaStats, delayTone } from "../components/UiPrimitives";
+
+type NodeSortMode = "default" | "delay_asc" | "name_asc";
 
 interface SubscriptionsPageProps {
   subscriptions: SubscriptionSummaryWithRaw[];
@@ -18,10 +27,32 @@ interface SubscriptionsPageProps {
   onAddSubUrl: (name: string, url: string) => Promise<void>;
   onImportYaml: (name: string, yaml: string, manualQuotaGb: number | null) => Promise<void>;
   onRefreshSub: (subId: string) => Promise<void>;
+  onRefreshAllSubs: () => Promise<void>;
+  onUpdateSubMeta: (params: {
+    subId: string;
+    name: string;
+    url: string | null;
+    enabled: boolean;
+    updateIntervalMins: number | null;
+  }) => Promise<void>;
   onDeleteSub: (subId: string) => Promise<void>;
   onSetManualQuota: (subId: string, manualQuotaGb: number | null) => Promise<void>;
   onTestAllNodesDelay: () => Promise<void>;
   onTestSingleNodeDelay: (namespacedName: string) => Promise<number | null>;
+  onNotify: (tone: "success" | "error" | "info", msg: string) => void;
+}
+
+const INTERVAL_OPTIONS: { label: string; value: string }[] = [
+  { label: "仅手动更新", value: "" },
+  { label: "每 6 小时", value: "360" },
+  { label: "每 12 小时", value: "720" },
+  { label: "每 24 小时", value: "1440" },
+];
+
+function formatIntervalBadge(mins?: number | null): string | null {
+  if (!mins || mins <= 0) return null;
+  if (mins % 60 === 0) return `每 ${mins / 60}h`;
+  return `每 ${mins}m`;
 }
 
 export function SubscriptionsPage({
@@ -30,10 +61,13 @@ export function SubscriptionsPage({
   onAddSubUrl,
   onImportYaml,
   onRefreshSub,
+  onRefreshAllSubs,
+  onUpdateSubMeta,
   onDeleteSub,
   onSetManualQuota,
   onTestAllNodesDelay,
   onTestSingleNodeDelay,
+  onNotify,
 }: SubscriptionsPageProps) {
   const [urlModalOpen, setUrlModalOpen] = useState(false);
   const [subName, setSubName] = useState("");
@@ -47,25 +81,70 @@ export function SubscriptionsPage({
   const [quotaModalSub, setQuotaModalSub] = useState<SubscriptionSummaryWithRaw | null>(null);
   const [quotaInput, setQuotaInput] = useState("");
 
+  const [editModalSub, setEditModalSub] = useState<SubscriptionSummaryWithRaw | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editUrl, setEditUrl] = useState("");
+  const [editEnabled, setEditEnabled] = useState(true);
+  const [editInterval, setEditInterval] = useState("");
+
   const [nodeSearch, setNodeSearch] = useState("");
   const [filterSubId, setFilterSubId] = useState<string>("all");
+  const [filterProto, setFilterProto] = useState<string>("all");
+  const [sortMode, setSortMode] = useState<NodeSortMode>("default");
+  const [hideUntested, setHideUntested] = useState(false);
+  const [expandedNode, setExpandedNode] = useState<string | null>(null);
+
   const [busySubId, setBusySubId] = useState<string | null>(null);
+  const [refreshingAll, setRefreshingAll] = useState(false);
+  const [copiedSubId, setCopiedSubId] = useState<string | null>(null);
   const [testingAll, setTestingAll] = useState(false);
   const [testedAllOnce, setTestedAllOnce] = useState(false);
   const [testingNode, setTestingNode] = useState<string | null>(null);
   const [timedOutNodes, setTimedOutNodes] = useState<Record<string, boolean>>({});
   const [submitting, setSubmitting] = useState(false);
 
-  const filteredNodes = nodes.filter((n) => {
-    if (filterSubId !== "all" && n.subscription_id !== filterSubId) return false;
+  const hasRemoteSubs = useMemo(
+    () => subscriptions.some((s) => s.enabled && Boolean(s.url)),
+    [subscriptions],
+  );
+
+  const availableProtos = useMemo(() => {
+    const set = new Set<string>();
+    for (const n of nodes) {
+      const p = n.node_type.trim().toLowerCase();
+      if (p) set.add(p);
+    }
+    return Array.from(set).sort();
+  }, [nodes]);
+
+  const filteredNodes = useMemo(() => {
     const q = nodeSearch.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      n.original_name.toLowerCase().includes(q) ||
-      n.subscription_name.toLowerCase().includes(q) ||
-      n.node_type.toLowerCase().includes(q)
-    );
-  });
+    const list = nodes.filter((n) => {
+      if (filterSubId !== "all" && n.subscription_id !== filterSubId) return false;
+      if (filterProto !== "all" && n.node_type.toLowerCase() !== filterProto) return false;
+      if (hideUntested && (n.delay_ms == null || n.delay_ms <= 0)) return false;
+      if (!q) return true;
+      return (
+        n.original_name.toLowerCase().includes(q) ||
+        n.subscription_name.toLowerCase().includes(q) ||
+        n.node_type.toLowerCase().includes(q) ||
+        (n.server ?? "").toLowerCase().includes(q)
+      );
+    });
+
+    if (sortMode === "delay_asc") {
+      return [...list].sort((a, b) => {
+        const da = a.delay_ms != null && a.delay_ms > 0 ? a.delay_ms : Number.MAX_SAFE_INTEGER;
+        const db = b.delay_ms != null && b.delay_ms > 0 ? b.delay_ms : Number.MAX_SAFE_INTEGER;
+        if (da !== db) return da - db;
+        return a.original_name.localeCompare(b.original_name);
+      });
+    }
+    if (sortMode === "name_asc") {
+      return [...list].sort((a, b) => a.original_name.localeCompare(b.original_name));
+    }
+    return list;
+  }, [nodes, filterSubId, filterProto, hideUntested, nodeSearch, sortMode]);
 
   const handleAddUrl = async () => {
     if (!subName.trim() || !subUrl.trim()) return;
@@ -114,6 +193,42 @@ export function SubscriptionsPage({
     }
   };
 
+  const openEditModal = (sub: SubscriptionSummaryWithRaw) => {
+    setEditModalSub(sub);
+    setEditName(sub.name);
+    setEditUrl(sub.url ?? "");
+    setEditEnabled(sub.enabled);
+    setEditInterval(sub.update_interval_mins ? String(sub.update_interval_mins) : "");
+  };
+
+  const handleSaveEdit = async () => {
+    if (!editModalSub || !editName.trim()) return;
+    setSubmitting(true);
+    try {
+      const parsedMins = editInterval.trim() ? Number.parseInt(editInterval, 10) : null;
+      await onUpdateSubMeta({
+        subId: editModalSub.id,
+        name: editName.trim(),
+        url: editUrl.trim() ? editUrl.trim() : null,
+        enabled: editEnabled,
+        updateIntervalMins: parsedMins && Number.isFinite(parsedMins) ? parsedMins : null,
+      });
+      setEditModalSub(null);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCopyUrl = (sub: SubscriptionSummaryWithRaw) => {
+    if (!sub.url) return;
+    navigator.clipboard?.writeText(sub.url).catch(() => {});
+    setCopiedSubId(sub.id);
+    onNotify("success", `已复制「${sub.name}」订阅链接`);
+    window.setTimeout(() => {
+      setCopiedSubId((prev) => (prev === sub.id ? null : prev));
+    }, 1500);
+  };
+
   return (
     <div className="animate-fade-slide space-y-5">
       {/* Top Toolbar */}
@@ -128,6 +243,25 @@ export function SubscriptionsPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={refreshingAll || !hasRemoteSubs}
+            onClick={async () => {
+              setRefreshingAll(true);
+              try {
+                await onRefreshAllSubs();
+              } finally {
+                setRefreshingAll(false);
+              }
+            }}
+            className="btn-secondary flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${refreshingAll ? "animate-spin" : ""}`}
+              strokeWidth={1.75}
+            />
+            <span>{refreshingAll ? "更新中..." : "全部更新"}</span>
+          </button>
           <button
             type="button"
             disabled={testingAll || nodes.length === 0}
@@ -184,28 +318,59 @@ export function SubscriptionsPage({
                 : pct > 15
                   ? "bg-[var(--warning)]"
                   : "bg-[var(--danger)]";
+            const intervalLabel = formatIntervalBadge(sub.update_interval_mins);
 
             return (
               <div
                 key={sub.id}
-                className="surface-card surface-card-hover flex flex-col justify-between rounded-xl p-4"
+                className={`surface-card surface-card-hover flex flex-col justify-between rounded-xl p-4 transition-opacity ${
+                  sub.enabled ? "" : "opacity-65"
+                }`}
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
                           {sub.name}
                         </span>
                         <Badge tone={sub.url ? "primary" : "muted"}>
                           {sub.url ? "远程订阅" : "本地 YAML"}
                         </Badge>
+                        {intervalLabel && (
+                          <Badge tone="muted">
+                            <span className="inline-flex items-center gap-0.5">
+                              <Clock className="h-2.5 w-2.5" strokeWidth={1.75} />
+                              <span>{intervalLabel}</span>
+                            </span>
+                          </Badge>
+                        )}
                       </div>
                       <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
                         {sub.node_count} 个节点
                         {sub.provider_count > 0 ? ` · ${sub.provider_count} 个 Provider` : ""}
+                        {!sub.enabled ? " · 已停用" : ""}
                       </p>
                     </div>
+
+                    <Switch
+                      checked={sub.enabled}
+                      onChange={async (nextEnabled) => {
+                        setBusySubId(sub.id);
+                        try {
+                          await onUpdateSubMeta({
+                            subId: sub.id,
+                            name: sub.name,
+                            url: sub.url ?? null,
+                            enabled: nextEnabled,
+                            updateIntervalMins: sub.update_interval_mins ?? null,
+                          });
+                        } finally {
+                          setBusySubId(null);
+                        }
+                      }}
+                      ariaLabel={`启用或停用订阅 ${sub.name}`}
+                    />
                   </div>
 
                   {/* Quota bar */}
@@ -245,6 +410,28 @@ export function SubscriptionsPage({
                   </button>
 
                   <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(sub)}
+                      className="rounded p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+                      title="编辑订阅信息"
+                    >
+                      <Settings2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    </button>
+                    {sub.url && (
+                      <button
+                        type="button"
+                        onClick={() => handleCopyUrl(sub)}
+                        className="rounded p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+                        title="复制订阅链接"
+                      >
+                        {copiedSubId === sub.id ? (
+                          <Check className="h-3.5 w-3.5 text-[var(--success)]" strokeWidth={1.75} />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        )}
+                      </button>
+                    )}
                     {sub.url && (
                       <button
                         type="button"
@@ -284,53 +471,116 @@ export function SubscriptionsPage({
 
       {/* Unified Node Pool Table */}
       <section className="surface-card overflow-hidden rounded-xl">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-              统一节点池 ({filteredNodes.length})
-            </h3>
-            <div className="flex flex-wrap gap-1">
-              <button
-                type="button"
-                onClick={() => setFilterSubId("all")}
-                className={`cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium ${
-                  filterSubId === "all"
-                    ? "bg-[var(--primary-soft)] text-[var(--primary)]"
-                    : "text-[var(--text-muted)] hover:bg-[var(--bg-muted)]"
-                }`}
-              >
-                全部
-              </button>
-              {subscriptions.map((s) => (
+        <div className="space-y-2.5 border-b border-[var(--border-subtle)] px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                统一节点池 ({filteredNodes.length})
+              </h3>
+              <div className="flex flex-wrap gap-1">
                 <button
-                  key={s.id}
                   type="button"
-                  onClick={() => setFilterSubId(s.id)}
+                  onClick={() => setFilterSubId("all")}
                   className={`cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium ${
-                    filterSubId === s.id
+                    filterSubId === "all"
                       ? "bg-[var(--primary-soft)] text-[var(--primary)]"
                       : "text-[var(--text-muted)] hover:bg-[var(--bg-muted)]"
                   }`}
                 >
-                  {s.name}
+                  全部订阅
                 </button>
-              ))}
+                {subscriptions.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => setFilterSubId(s.id)}
+                    className={`cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                      filterSubId === s.id
+                        ? "bg-[var(--primary-soft)] text-[var(--primary)]"
+                        : "text-[var(--text-muted)] hover:bg-[var(--bg-muted)]"
+                    }`}
+                  >
+                    {s.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--text-secondary)] select-none">
+                <input
+                  type="checkbox"
+                  checked={hideUntested}
+                  onChange={(e) => setHideUntested(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-[var(--border-strong)] accent-[var(--primary)]"
+                />
+                <span>隐藏超时/未测速</span>
+              </label>
+
+              <div className="relative flex items-center">
+                <ArrowUpDown
+                  className="pointer-events-none absolute left-2 h-3 w-3 text-[var(--text-muted)]"
+                  strokeWidth={1.75}
+                />
+                <select
+                  value={sortMode}
+                  onChange={(e) => setSortMode(e.target.value as NodeSortMode)}
+                  aria-label="节点排序方式"
+                  className="app-input rounded-lg py-1 pr-2.5 pl-6 text-[11px]"
+                >
+                  <option value="default">默认排序</option>
+                  <option value="delay_asc">延迟升序</option>
+                  <option value="name_asc">名称排序</option>
+                </select>
+              </div>
+
+              <div className="relative w-full sm:w-48">
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
+                  strokeWidth={1.75}
+                />
+                <input
+                  type="text"
+                  value={nodeSearch}
+                  onChange={(e) => setNodeSearch(e.target.value)}
+                  placeholder="搜索节点、地址或协议..."
+                  className="app-input w-full rounded-lg py-1 pr-2.5 pl-8 text-xs"
+                />
+              </div>
             </div>
           </div>
 
-          <div className="relative w-full sm:w-56">
-            <Search
-              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
-              strokeWidth={1.75}
-            />
-            <input
-              type="text"
-              value={nodeSearch}
-              onChange={(e) => setNodeSearch(e.target.value)}
-              placeholder="搜索节点名或协议..."
-              className="app-input w-full rounded-lg py-1.5 pr-2.5 pl-8 text-xs"
-            />
-          </div>
+          {/* Protocol Filter Chips */}
+          {availableProtos.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="text-[var(--text-muted)]">协议筛选：</span>
+              <button
+                type="button"
+                onClick={() => setFilterProto("all")}
+                className={`cursor-pointer rounded-md px-2 py-0.5 font-medium ${
+                  filterProto === "all"
+                    ? "bg-[var(--primary-soft)] text-[var(--primary)]"
+                    : "bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                全部协议
+              </button>
+              {availableProtos.map((proto) => (
+                <button
+                  key={proto}
+                  type="button"
+                  onClick={() => setFilterProto(proto)}
+                  className={`cursor-pointer rounded-md px-2 py-0.5 font-mono uppercase ${
+                    filterProto === proto
+                      ? "bg-[var(--primary-soft)] font-semibold text-[var(--primary)]"
+                      : "bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {proto}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="overflow-x-auto">
@@ -344,54 +594,116 @@ export function SubscriptionsPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
-              {filteredNodes.map((node) => (
-                <tr key={node.namespaced_name} className="hover:bg-[var(--bg-hover)]">
-                  <td className="px-4 py-2 font-mono font-medium text-[var(--text-primary)]">
-                    {node.original_name}
-                  </td>
-                  <td className="px-4 py-2 text-[var(--text-secondary)]">
-                    {node.subscription_name}
-                  </td>
-                  <td className="px-4 py-2">
-                    <Badge tone="muted">{node.node_type.toUpperCase()}</Badge>
-                  </td>
-                  <td className="px-4 py-2 text-right">
-                    <button
-                      type="button"
-                      disabled={testingNode === node.namespaced_name || testingAll}
-                      onClick={async () => {
-                        setTestingNode(node.namespaced_name);
-                        try {
-                          const ms = await onTestSingleNodeDelay(node.namespaced_name);
-                          setTimedOutNodes((prev) => ({
-                            ...prev,
-                            [node.namespaced_name]: ms == null,
-                          }));
-                        } finally {
-                          setTestingNode(null);
-                        }
-                      }}
-                      title="点击单节点测速"
-                      className="inline-flex cursor-pointer items-center transition-opacity hover:opacity-80 disabled:cursor-wait"
+              {filteredNodes.map((node) => {
+                const isExpanded = expandedNode === node.namespaced_name;
+                return (
+                  <Fragment key={node.namespaced_name}>
+                    <tr
+                      onClick={() =>
+                        setExpandedNode((prev) =>
+                          prev === node.namespaced_name ? null : node.namespaced_name,
+                        )
+                      }
+                      className="cursor-pointer hover:bg-[var(--bg-hover)]"
                     >
-                      {testingNode === node.namespaced_name ? (
-                        <Badge tone="muted">
-                          <span className="inline-flex items-center gap-1">
-                            <RefreshCw className="h-3 w-3 animate-spin" strokeWidth={1.75} />
-                            <span>测速中</span>
-                          </span>
-                        </Badge>
-                      ) : node.delay_ms != null ? (
-                        <Badge tone={delayTone(node.delay_ms)}>{node.delay_ms} ms</Badge>
-                      ) : timedOutNodes[node.namespaced_name] || testedAllOnce ? (
-                        <Badge tone="danger">超时</Badge>
-                      ) : (
-                        <Badge tone="muted">未测速</Badge>
-                      )}
-                    </button>
-                  </td>
-                </tr>
-              ))}
+                      <td className="px-4 py-2 font-mono font-medium text-[var(--text-primary)]">
+                        <span className="inline-flex items-center gap-1.5">
+                          {isExpanded ? (
+                            <ChevronDown
+                              className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+                              strokeWidth={1.75}
+                            />
+                          ) : (
+                            <ChevronRight
+                              className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+                              strokeWidth={1.75}
+                            />
+                          )}
+                          <span>{node.original_name}</span>
+                        </span>
+                      </td>
+                      <td className="px-4 py-2 text-[var(--text-secondary)]">
+                        {node.subscription_name}
+                      </td>
+                      <td className="px-4 py-2">
+                        <Badge tone="muted">{node.node_type.toUpperCase()}</Badge>
+                      </td>
+                      <td
+                        className="px-4 py-2 text-right"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          disabled={testingNode === node.namespaced_name || testingAll}
+                          onClick={async () => {
+                            setTestingNode(node.namespaced_name);
+                            try {
+                              const ms = await onTestSingleNodeDelay(node.namespaced_name);
+                              setTimedOutNodes((prev) => ({
+                                ...prev,
+                                [node.namespaced_name]: ms == null,
+                              }));
+                            } finally {
+                              setTestingNode(null);
+                            }
+                          }}
+                          title="点击单节点测速"
+                          className="inline-flex cursor-pointer items-center transition-opacity hover:opacity-80 disabled:cursor-wait"
+                        >
+                          {testingNode === node.namespaced_name ? (
+                            <Badge tone="muted">
+                              <span className="inline-flex items-center gap-1">
+                                <RefreshCw className="h-3 w-3 animate-spin" strokeWidth={1.75} />
+                                <span>测速中</span>
+                              </span>
+                            </Badge>
+                          ) : node.delay_ms != null ? (
+                            <Badge tone={delayTone(node.delay_ms)}>{node.delay_ms} ms</Badge>
+                          ) : timedOutNodes[node.namespaced_name] || testedAllOnce ? (
+                            <Badge tone="danger">超时</Badge>
+                          ) : (
+                            <Badge tone="muted">未测速</Badge>
+                          )}
+                        </button>
+                      </td>
+                    </tr>
+                    {isExpanded && (
+                      <tr className="bg-[var(--bg-app)]/60">
+                        <td colSpan={4} className="px-6 py-2.5 text-[11px]">
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                            <div>
+                              <span className="text-[var(--text-muted)]">服务器地址：</span>
+                              <span className="font-mono text-[var(--text-primary)]">
+                                {node.server
+                                  ? node.port != null
+                                    ? `${node.server}:${node.port}`
+                                    : node.server
+                                  : "未知"}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-[var(--text-muted)]">UDP 转发：</span>
+                              <span className="font-medium text-[var(--text-primary)]">
+                                {node.udp === true
+                                  ? "支持"
+                                  : node.udp === false
+                                    ? "不支持"
+                                    : "未标注"}
+                              </span>
+                            </div>
+                            <div className="truncate">
+                              <span className="text-[var(--text-muted)]">完整 ID：</span>
+                              <span className="font-mono text-[var(--text-secondary)]">
+                                {node.namespaced_name}
+                              </span>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })}
               {filteredNodes.length === 0 && (
                 <tr>
                   <td colSpan={4} className="px-4 py-8 text-center text-[var(--text-muted)]">
@@ -518,6 +830,82 @@ export function SubscriptionsPage({
               placeholder="粘贴包含 proxies 或 proxy-providers 的 Clash YAML 内容..."
               className="app-input w-full rounded-lg p-3 font-mono text-[11px]"
             />
+          </div>
+        </div>
+      </Modal>
+
+      {/* Edit Subscription Metadata Modal */}
+      <Modal
+        open={Boolean(editModalSub)}
+        title={`编辑订阅 · ${editModalSub?.name ?? ""}`}
+        onClose={() => setEditModalSub(null)}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setEditModalSub(null)}
+              className="btn-secondary cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={submitting || !editName.trim()}
+              onClick={handleSaveEdit}
+              className="btn-primary cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium"
+            >
+              {submitting ? "保存中..." : "保存修改"}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div>
+            <label className="mb-1 block font-medium text-[var(--text-secondary)]">订阅名称</label>
+            <input
+              type="text"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              className="app-input w-full rounded-lg px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block font-medium text-[var(--text-secondary)]">
+              订阅链接 URL（本地 YAML 可留空）
+            </label>
+            <input
+              type="url"
+              value={editUrl}
+              onChange={(e) => setEditUrl(e.target.value)}
+              placeholder="https://example.com/clash.yaml"
+              className="app-input w-full rounded-lg px-3 py-2 font-mono"
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block font-medium text-[var(--text-secondary)]">
+                自动更新间隔
+              </label>
+              <select
+                value={editInterval}
+                onChange={(e) => setEditInterval(e.target.value)}
+                className="app-input w-full rounded-lg px-3 py-2 text-xs"
+              >
+                {INTERVAL_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-2">
+              <span className="font-medium text-[var(--text-secondary)]">启用此订阅</span>
+              <Switch
+                checked={editEnabled}
+                onChange={setEditEnabled}
+                ariaLabel="启用此订阅"
+              />
+            </div>
           </div>
         </div>
       </Modal>

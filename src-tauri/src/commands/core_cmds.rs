@@ -1,11 +1,11 @@
 use crate::core_mihomo::{
-    evaluate_channel_target, fetch_subscription_url, generate_mihomo_config, ChannelDecision,
-    ChannelRuntimeStatus, MihomoConnectionsSnapshot, SubscriptionRecord,
+    evaluate_channel_target, fetch_subscription_url, generate_mihomo_config_with_options,
+    ChannelDecision, ChannelRuntimeStatus, MihomoConnectionsSnapshot, SubscriptionRecord,
 };
 use crate::model::{ChannelKind, StrategyChannel};
 use crate::state::{
-    unique_id, AppState, AppStateSnapshot, ChannelExitIpInfo, MihomoRuntimeStatus,
-    SubscriptionSummaryWithRaw, TrafficSample, UnifiedNodeInfo,
+    mihomo_extra_options, unique_id, AppState, AppStateSnapshot, ChannelExitIpInfo,
+    MihomoRuntimeStatus, SubscriptionSummaryWithRaw, TrafficSample, UnifiedNodeInfo,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -140,6 +140,7 @@ pub async fn refresh_subscription(
         .map_err(|e| e.to_string())?;
     refreshed.enabled = existing.enabled;
     refreshed.manual_quota_gb = existing.manual_quota_gb;
+    refreshed.update_interval_mins = existing.update_interval_mins;
 
     let snapshot_subs = {
         let mut subs = state
@@ -219,6 +220,124 @@ pub async fn set_subscription_manual_quota(
 }
 
 #[tauri::command]
+pub async fn update_subscription_meta(
+    state: State<'_, Arc<AppState>>,
+    sub_id: String,
+    name: String,
+    url: Option<String>,
+    enabled: bool,
+    update_interval_mins: Option<u64>,
+) -> Result<Vec<SubscriptionSummaryWithRaw>, String> {
+    let trimmed_name = name.trim().to_string();
+    if trimmed_name.is_empty() {
+        return Err("Subscription name cannot be empty".to_string());
+    }
+    let normalized_url = url
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty());
+
+    let snapshot_subs = {
+        let mut subs = state
+            .mihomo
+            .subscriptions
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
+        let Some(slot) = subs.iter_mut().find(|s| s.id == sub_id) else {
+            return Err(format!("Subscription not found: {sub_id}"));
+        };
+        slot.name = trimmed_name;
+        if normalized_url.is_some() || slot.url.is_some() {
+            slot.url = normalized_url;
+        }
+        slot.enabled = enabled;
+        slot.update_interval_mins = update_interval_mins.filter(|&m| m > 0);
+        subs.clone()
+    };
+
+    state.persist_subscriptions(&snapshot_subs)?;
+    let _ = state.reload_mihomo_if_running().await;
+
+    Ok(snapshot_subs
+        .iter()
+        .map(SubscriptionSummaryWithRaw::from_record)
+        .collect())
+}
+
+#[tauri::command]
+pub async fn refresh_all_subscriptions(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<SubscriptionSummaryWithRaw>, String> {
+    let remote_targets: Vec<SubscriptionRecord> = {
+        let subs = state
+            .mihomo
+            .subscriptions
+            .read()
+            .unwrap_or_else(|p| p.into_inner());
+        subs.iter()
+            .filter(|s| s.enabled && s.url.as_deref().map(|u| !u.trim().is_empty()).unwrap_or(false))
+            .cloned()
+            .collect()
+    };
+
+    if remote_targets.is_empty() {
+        return Ok(summaries_from_state(&state));
+    }
+
+    let mut refreshed_map: HashMap<String, SubscriptionRecord> = HashMap::new();
+    let mut errors: Vec<String> = Vec::new();
+
+    for existing in remote_targets {
+        let Some(url) = existing.url.clone() else {
+            continue;
+        };
+        match fetch_subscription_url(&existing.id, &existing.name, &url).await {
+            Ok(mut updated) => {
+                updated.enabled = existing.enabled;
+                updated.manual_quota_gb = existing.manual_quota_gb;
+                updated.update_interval_mins = existing.update_interval_mins;
+                refreshed_map.insert(existing.id.clone(), updated);
+            }
+            Err(err) => {
+                errors.push(format!("{}: {}", existing.name, err));
+            }
+        }
+    }
+
+    if refreshed_map.is_empty() && !errors.is_empty() {
+        return Err(format!("全部订阅刷新失败: {}", errors.join("; ")));
+    }
+
+    let snapshot_subs = {
+        let mut subs = state
+            .mihomo
+            .subscriptions
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
+        for slot in subs.iter_mut() {
+            if let Some(updated) = refreshed_map.remove(&slot.id) {
+                *slot = updated;
+            }
+        }
+        subs.clone()
+    };
+
+    state.persist_subscriptions(&snapshot_subs)?;
+    let _ = state.reload_mihomo_if_running().await;
+
+    if !errors.is_empty() {
+        state.logs.warn(
+            "mihomo",
+            format!("部分订阅刷新失败: {}", errors.join("; ")),
+        );
+    }
+
+    Ok(snapshot_subs
+        .iter()
+        .map(SubscriptionSummaryWithRaw::from_record)
+        .collect())
+}
+
+#[tauri::command]
 pub fn get_unified_nodes(state: State<'_, Arc<AppState>>) -> Result<Vec<UnifiedNodeInfo>, String> {
     let pool = state.unified_pool();
     let delays = state
@@ -238,6 +357,9 @@ pub fn get_unified_nodes(state: State<'_, Arc<AppState>>) -> Result<Vec<UnifiedN
                 subscription_name: node.subscription_name,
                 original_name: node.original_name,
                 node_type: node.node_type,
+                server: node.server,
+                port: node.port,
+                udp: node.udp,
                 delay_ms,
             }
         })
@@ -260,7 +382,8 @@ pub async fn save_strategy_channels(
         .unwrap_or_else(|p| p.into_inner())
         .unwrap_or(DEFAULT_VALIDATION_CONTROLLER_PORT);
 
-    generate_mihomo_config(
+    let extra_opts = mihomo_extra_options(&persisted.settings);
+    generate_mihomo_config_with_options(
         &pool,
         &channels,
         &groups,
@@ -268,6 +391,7 @@ pub async fn save_strategy_channels(
         persisted.settings.main_proxy_listen_policy.clone(),
         controller_port,
         &state.mihomo.controller_secret,
+        &extra_opts,
     )
     .map_err(|e| e.to_string())?;
 
@@ -424,6 +548,9 @@ pub async fn test_all_nodes_delay(
         return Err("Mihomo 内核未运行，无法执行测速".to_string());
     };
 
+    let delay_url = state.persisted_clone().settings.delay_test_url;
+    sched.set_delay_test_url(delay_url).await;
+
     let delays = sched.probe_all_nodes().await;
     let _ = sched.evaluate_with_delays(&delays).await;
     Ok(delays)
@@ -458,6 +585,9 @@ pub async fn test_single_node_delay(
     let Some(sched) = scheduler else {
         return Err("Mihomo 内核未运行，无法执行测速".to_string());
     };
+
+    let delay_url = state.persisted_clone().settings.delay_test_url;
+    sched.set_delay_test_url(delay_url).await;
 
     Ok(sched.probe_single_node(&namespaced_name).await)
 }

@@ -135,6 +135,41 @@ impl SysProxyDriver for MacOsSysProxyDriver {
         Ok(())
     }
 
+    fn apply_manual_proxy(
+        &self,
+        host: &str,
+        port: u16,
+        bypass: &[String],
+    ) -> Result<(), SysProxyError> {
+        let services = self.list_active_services()?;
+        let port_str = port.to_string();
+        for service in &services {
+            run_networksetup(&["-setautoproxystate", service, "off"])?;
+            run_networksetup(&["-setwebproxy", service, host, &port_str])?;
+            run_networksetup(&["-setwebproxystate", service, "on"])?;
+            run_networksetup(&["-setsecurewebproxy", service, host, &port_str])?;
+            run_networksetup(&["-setsecurewebproxystate", service, "on"])?;
+            run_networksetup(&["-setsocksfirewallproxy", service, host, &port_str])?;
+            run_networksetup(&["-setsocksfirewallproxystate", service, "on"])?;
+
+            let clean_bypass: Vec<&str> = bypass
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if clean_bypass.is_empty() {
+                run_networksetup(&["-setproxybypassdomains", service, "Empty"])?;
+            } else {
+                let mut args: Vec<&str> = Vec::with_capacity(2 + clean_bypass.len());
+                args.push("-setproxybypassdomains");
+                args.push(service.as_str());
+                args.extend(clean_bypass);
+                run_networksetup(&args)?;
+            }
+        }
+        Ok(())
+    }
+
     fn refresh_pac(&self, pac_url: &str) -> Result<(), SysProxyError> {
         self.apply_pac(pac_url, false)
     }

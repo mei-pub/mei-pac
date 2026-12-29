@@ -103,6 +103,12 @@ pub struct OsProxySnapshot {
 pub trait SysProxyDriver: Send + Sync {
     fn capture_snapshot(&self) -> Result<OsProxySnapshot, SysProxyError>;
     fn apply_pac(&self, pac_url: &str, disable_manual_proxies: bool) -> Result<(), SysProxyError>;
+    fn apply_manual_proxy(
+        &self,
+        host: &str,
+        port: u16,
+        bypass: &[String],
+    ) -> Result<(), SysProxyError>;
     fn refresh_pac(&self, pac_url: &str) -> Result<(), SysProxyError>;
     fn restore_snapshot(&self, snapshot: &OsProxySnapshot) -> Result<(), SysProxyError>;
     fn query_manual_proxy_conflict(&self) -> Result<Option<ManualProxyConflict>, SysProxyError>;
@@ -127,6 +133,17 @@ impl SysProxyDriver for UnsupportedSysProxyDriver {
     }
 
     fn apply_pac(&self, _pac_url: &str, _disable_manual_proxies: bool) -> Result<(), SysProxyError> {
+        Err(SysProxyError::UnsupportedPlatform(
+            std::env::consts::OS.to_string(),
+        ))
+    }
+
+    fn apply_manual_proxy(
+        &self,
+        _host: &str,
+        _port: u16,
+        _bypass: &[String],
+    ) -> Result<(), SysProxyError> {
         Err(SysProxyError::UnsupportedPlatform(
             std::env::consts::OS.to_string(),
         ))
@@ -239,6 +256,61 @@ impl<D: SysProxyDriver> SysProxyManager<D> {
                 }
                 self.status = SysProxyStatus::ManualFallback {
                     pac_url: pac_url.to_string(),
+                    reason,
+                };
+                Ok(self.status.clone())
+            }
+            Err(err) => {
+                if let Some(snapshot) = captured_snapshot {
+                    if self.driver.restore_snapshot(&snapshot).is_ok() {
+                        let _ = std::fs::remove_file(&snapshot_path);
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+
+    pub fn enable_manual_proxy(
+        &mut self,
+        host: &str,
+        port: u16,
+        bypass: &[String],
+    ) -> Result<SysProxyStatus, SysProxyError> {
+        let snapshot_path = self.snapshot_path();
+        let mut captured_snapshot: Option<OsProxySnapshot> = None;
+        let endpoint_label = format!("http://{host}:{port}");
+
+        if !snapshot_path.exists() {
+            let snapshot = match self.driver.capture_snapshot() {
+                Ok(snap) => snap,
+                Err(SysProxyError::PermissionDenied(reason)) => {
+                    self.status = SysProxyStatus::ManualFallback {
+                        pac_url: endpoint_label,
+                        reason,
+                    };
+                    return Ok(self.status.clone());
+                }
+                Err(err) => return Err(err),
+            };
+            self.write_snapshot(&snapshot)?;
+            captured_snapshot = Some(snapshot);
+        }
+
+        match self.driver.apply_manual_proxy(host, port, bypass) {
+            Ok(()) => {
+                self.status = SysProxyStatus::Active {
+                    pac_url: endpoint_label,
+                };
+                Ok(self.status.clone())
+            }
+            Err(SysProxyError::PermissionDenied(reason)) => {
+                if let Some(snapshot) = captured_snapshot {
+                    let _ = self.driver.restore_snapshot(&snapshot);
+                    let _ = std::fs::remove_file(&snapshot_path);
+                }
+                self.status = SysProxyStatus::ManualFallback {
+                    pac_url: endpoint_label,
                     reason,
                 };
                 Ok(self.status.clone())
@@ -408,6 +480,40 @@ mod tests {
             }
             st.service.auto_proxy_enabled = true;
             st.service.auto_proxy_url = pac_url.to_string();
+            Ok(())
+        }
+
+        fn apply_manual_proxy(
+            &self,
+            host: &str,
+            port: u16,
+            bypass: &[String],
+        ) -> Result<(), SysProxyError> {
+            let mut st = self.state.lock().unwrap();
+            st.operations
+                .push(format!("apply_manual_proxy:{host}:{port}"));
+            if let Some(reason) = &st.fail_apply_with_permission_denied {
+                return Err(SysProxyError::PermissionDenied(reason.clone()));
+            }
+            st.service.auto_proxy_enabled = false;
+            st.service.auto_proxy_url.clear();
+            if let Some(reason) = &st.fail_apply_midway_with_command_error {
+                return Err(SysProxyError::CommandFailed(reason.clone()));
+            }
+            st.service.web_proxy_enabled = true;
+            st.service.web_proxy_server = host.to_string();
+            st.service.web_proxy_port = port;
+            st.service.secure_web_proxy_enabled = true;
+            st.service.secure_web_proxy_server = host.to_string();
+            st.service.secure_web_proxy_port = port;
+            st.service.socks_proxy_enabled = true;
+            st.service.socks_proxy_server = host.to_string();
+            st.service.socks_proxy_port = port;
+            st.service.proxy_override = if bypass.is_empty() {
+                None
+            } else {
+                Some(bypass.join(";"))
+            };
             Ok(())
         }
 
@@ -712,6 +818,66 @@ mod tests {
         assert_eq!(status, SysProxyStatus::Inactive);
         assert!(driver.operations().is_empty());
         assert_eq!(driver.current_service(), initial);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_enable_manual_proxy_snapshots_and_restores_on_exit() {
+        let dir = temp_state_dir("manual_proxy_restore");
+        let initial = ServiceProxySnapshot {
+            service_name: "Wi-Fi".to_string(),
+            web_proxy_enabled: false,
+            web_proxy_server: String::new(),
+            web_proxy_port: 0,
+            secure_web_proxy_enabled: false,
+            secure_web_proxy_server: String::new(),
+            secure_web_proxy_port: 0,
+            socks_proxy_enabled: false,
+            socks_proxy_server: String::new(),
+            socks_proxy_port: 0,
+            auto_proxy_enabled: true,
+            auto_proxy_url: "http://127.0.0.1:17888/proxy.pac?v=1".to_string(),
+            proxy_override: None,
+        };
+        let driver = MockSysProxyDriver::new(initial.clone());
+        let mut mgr = SysProxyManager::new(driver.clone(), &dir);
+
+        let bypass = vec!["localhost".to_string(), "127.0.0.1".to_string(), "*.local".to_string()];
+        let status = mgr
+            .enable_manual_proxy("127.0.0.1", 17890, &bypass)
+            .expect("enable_manual_proxy should succeed");
+        assert_eq!(
+            status,
+            SysProxyStatus::Active {
+                pac_url: "http://127.0.0.1:17890".to_string()
+            }
+        );
+
+        // Snapshot lockfile persisted on disk
+        assert!(mgr.snapshot_path().exists());
+
+        // Auto-proxy disabled, HTTP/HTTPS/SOCKS enabled with bypass
+        let active_svc = driver.current_service();
+        assert!(!active_svc.auto_proxy_enabled);
+        assert!(active_svc.web_proxy_enabled);
+        assert_eq!(active_svc.web_proxy_server, "127.0.0.1");
+        assert_eq!(active_svc.web_proxy_port, 17890);
+        assert!(active_svc.secure_web_proxy_enabled);
+        assert_eq!(active_svc.secure_web_proxy_port, 17890);
+        assert!(active_svc.socks_proxy_enabled);
+        assert_eq!(active_svc.socks_proxy_port, 17890);
+        assert_eq!(
+            active_svc.proxy_override.as_deref(),
+            Some("localhost;127.0.0.1;*.local")
+        );
+
+        // Restore on exit restores original OS state and deletes snapshot
+        mgr.restore_snapshot()
+            .expect("restore_snapshot should succeed");
+        assert_eq!(driver.current_service(), initial);
+        assert!(!mgr.snapshot_path().exists());
+        assert_eq!(mgr.status(), &SysProxyStatus::Inactive);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

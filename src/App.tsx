@@ -251,7 +251,15 @@ export default function App() {
     try {
       const next = await api.setSysproxyEnabled(enabled);
       setSnapshot(next);
-      notify("success", enabled ? "系统 PAC 接管已开启" : "已停用并还原系统代理");
+      const isDirectProxy = next.state.settings.network_takeover_mode === "system_proxy";
+      notify(
+        "success",
+        enabled
+          ? isDirectProxy
+            ? "系统代理直连已开启"
+            : "系统 PAC 接管已开启"
+          : "已停用并还原系统代理",
+      );
     } catch (err) {
       notify("error", err instanceof Error ? err.message : String(err));
     }
@@ -548,6 +556,34 @@ export default function App() {
     }
   };
 
+  const handleUpdateSubMeta = async (params: {
+    subId: string;
+    name: string;
+    url: string | null;
+    enabled: boolean;
+    updateIntervalMins: number | null;
+  }) => {
+    try {
+      const subs = await api.updateSubscriptionMeta(params);
+      setSubscriptions(subs);
+      await refreshCoreData();
+      notify("success", `已更新订阅「${params.name}」`);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRefreshAllSubs = async () => {
+    try {
+      const subs = await api.refreshAllSubscriptions();
+      setSubscriptions(subs);
+      await refreshCoreData();
+      notify("success", "全部远程订阅已刷新");
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleDeleteSub = async (subId: string) => {
     try {
       const subs = await api.deleteSubscription(subId);
@@ -764,10 +800,13 @@ export default function App() {
                 onAddSubUrl={handleAddSubUrl}
                 onImportYaml={handleImportYaml}
                 onRefreshSub={handleRefreshSub}
+                onRefreshAllSubs={handleRefreshAllSubs}
+                onUpdateSubMeta={handleUpdateSubMeta}
                 onDeleteSub={handleDeleteSub}
                 onSetManualQuota={handleSetManualQuota}
                 onTestAllNodesDelay={handleTestAllNodesDelay}
                 onTestSingleNodeDelay={handleTestSingleNodeDelay}
+                onNotify={notify}
               />
             )}
 

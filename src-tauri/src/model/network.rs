@@ -41,6 +41,34 @@ fn default_quota_interval_secs() -> u64 {
     300
 }
 
+pub fn default_system_proxy_bypass() -> Vec<String> {
+    vec![
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+        "::1".to_string(),
+        "10.0.0.0/8".to_string(),
+        "172.16.0.0/12".to_string(),
+        "192.168.0.0/16".to_string(),
+        "*.local".to_string(),
+    ]
+}
+
+pub fn default_tun_stack() -> String {
+    "mixed".to_string()
+}
+
+pub fn default_delay_test_url() -> String {
+    "https://www.gstatic.com/generate_204".to_string()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkTakeoverMode {
+    #[default]
+    Pac,
+    SystemProxy,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(tag = "type", content = "ip", rename_all = "snake_case")]
 pub enum ListenPolicy {
@@ -165,6 +193,20 @@ pub struct AppSettings {
     pub auto_check_update: bool,
     #[serde(default = "default_discovery_timeout_secs")]
     pub discovery_timeout_secs: u64,
+    #[serde(default)]
+    pub network_takeover_mode: NetworkTakeoverMode,
+    #[serde(default = "default_system_proxy_bypass")]
+    pub system_proxy_bypass: Vec<String>,
+    #[serde(default)]
+    pub tun_enabled: bool,
+    #[serde(default = "default_tun_stack")]
+    pub tun_stack: String,
+    #[serde(default = "default_true")]
+    pub tun_dns_hijack: bool,
+    #[serde(default)]
+    pub ipv6_enabled: bool,
+    #[serde(default = "default_delay_test_url")]
+    pub delay_test_url: String,
 }
 
 impl Default for AppSettings {
@@ -180,6 +222,13 @@ impl Default for AppSettings {
             log_level: default_log_level(),
             auto_check_update: true,
             discovery_timeout_secs: default_discovery_timeout_secs(),
+            network_takeover_mode: NetworkTakeoverMode::Pac,
+            system_proxy_bypass: default_system_proxy_bypass(),
+            tun_enabled: false,
+            tun_stack: default_tun_stack(),
+            tun_dns_hijack: true,
+            ipv6_enabled: false,
+            delay_test_url: default_delay_test_url(),
         }
     }
 }

@@ -107,6 +107,25 @@ fn push_unique(bucket: &mut Vec<String>, seen: &mut HashSet<String>, rule: Strin
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MihomoExtraOptions {
+    pub tun_enabled: bool,
+    pub tun_stack: String,
+    pub tun_dns_hijack: bool,
+    pub ipv6_enabled: bool,
+}
+
+impl Default for MihomoExtraOptions {
+    fn default() -> Self {
+        Self {
+            tun_enabled: false,
+            tun_stack: "mixed".to_string(),
+            tun_dns_hijack: true,
+            ipv6_enabled: false,
+        }
+    }
+}
+
 pub fn generate_mihomo_config(
     pool: &UnifiedNodePool,
     channels: &[StrategyChannel],
@@ -115,6 +134,29 @@ pub fn generate_mihomo_config(
     main_listen: ListenPolicy,
     controller_port: u16,
     secret: &str,
+) -> Result<String, ConfigGenError> {
+    generate_mihomo_config_with_options(
+        pool,
+        channels,
+        groups,
+        main_port,
+        main_listen,
+        controller_port,
+        secret,
+        &MihomoExtraOptions::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn generate_mihomo_config_with_options(
+    pool: &UnifiedNodePool,
+    channels: &[StrategyChannel],
+    groups: &[AppGroup],
+    main_port: u16,
+    main_listen: ListenPolicy,
+    controller_port: u16,
+    secret: &str,
+    opts: &MihomoExtraOptions,
 ) -> Result<String, ConfigGenError> {
     if secret.trim().is_empty() {
         return Err(ConfigGenError::EmptySecret);
@@ -156,12 +198,38 @@ pub fn generate_mihomo_config(
     );
     root.insert("mode".to_string(), json!("rule"));
     root.insert("log-level".to_string(), json!("info"));
+    root.insert("ipv6".to_string(), json!(opts.ipv6_enabled));
     // Security red line: external-controller MUST ALWAYS bind loopback 127.0.0.1.
     root.insert(
         "external-controller".to_string(),
         json!(format!("127.0.0.1:{controller_port}")),
     );
     root.insert("secret".to_string(), json!(secret));
+
+    if opts.tun_enabled {
+        let stack = if opts.tun_stack.trim().is_empty() {
+            "mixed"
+        } else {
+            opts.tun_stack.trim()
+        };
+        let mut tun_obj = Map::new();
+        tun_obj.insert("enable".to_string(), json!(true));
+        tun_obj.insert("stack".to_string(), json!(stack));
+        tun_obj.insert("auto-route".to_string(), json!(true));
+        tun_obj.insert("auto-detect-interface".to_string(), json!(true));
+        if opts.tun_dns_hijack {
+            tun_obj.insert("dns-hijack".to_string(), json!(["any:53"]));
+        }
+        root.insert("tun".to_string(), Value::Object(tun_obj));
+        root.insert(
+            "dns".to_string(),
+            json!({
+                "enable": true,
+                "enhanced-mode": "fake-ip",
+                "nameserver": ["223.5.5.5", "119.29.29.29"]
+            }),
+        );
+    }
 
     let proxies: Vec<Value> = pool.nodes.iter().map(|n| n.raw_proxy.clone()).collect();
     root.insert("proxies".to_string(), Value::Array(proxies));
@@ -405,6 +473,7 @@ mod tests {
             userinfo: None,
             manual_quota_gb: Some(100.0),
             last_updated: None,
+            update_interval_mins: None,
         };
 
         let sub_b = SubscriptionRecord {
@@ -431,6 +500,7 @@ mod tests {
             userinfo: None,
             manual_quota_gb: Some(50.0),
             last_updated: None,
+            update_interval_mins: None,
         };
 
         build_unified_node_pool(&[sub_a, sub_b])
@@ -792,5 +862,43 @@ mod tests {
             .filter_map(|v| v.as_str())
             .collect();
         assert_eq!(rules, vec!["MATCH,DIRECT"]);
+    }
+
+    #[test]
+    fn test_config_gen_emits_tun_and_ipv6_when_enabled() {
+        let pool = sample_pool();
+        let opts = MihomoExtraOptions {
+            tun_enabled: true,
+            tun_stack: "gvisor".to_string(),
+            tun_dns_hijack: true,
+            ipv6_enabled: true,
+        };
+        let yaml_str = generate_mihomo_config_with_options(
+            &pool,
+            &[],
+            &[],
+            17890,
+            ListenPolicy::LoopbackOnly,
+            19090,
+            "secret-tun",
+            &opts,
+        )
+        .expect("should generate TUN + IPv6 config");
+
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml_str).unwrap();
+        assert_eq!(parsed["ipv6"].as_bool(), Some(true));
+        assert_eq!(parsed["tun"]["enable"].as_bool(), Some(true));
+        assert_eq!(parsed["tun"]["stack"].as_str(), Some("gvisor"));
+        assert_eq!(parsed["tun"]["auto-route"].as_bool(), Some(true));
+        assert_eq!(parsed["tun"]["auto-detect-interface"].as_bool(), Some(true));
+        let hijack: Vec<&str> = parsed["tun"]["dns-hijack"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(hijack, vec!["any:53"]);
+        assert_eq!(parsed["dns"]["enable"].as_bool(), Some(true));
+        assert_eq!(parsed["dns"]["enhanced-mode"].as_str(), Some("fake-ip"));
     }
 }

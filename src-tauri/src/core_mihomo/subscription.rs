@@ -83,6 +83,8 @@ pub struct SubscriptionRecord {
     pub manual_quota_gb: Option<f64>,
     #[serde(default)]
     pub last_updated: Option<u64>,
+    #[serde(default)]
+    pub update_interval_mins: Option<u64>,
 }
 
 impl SubscriptionRecord {
@@ -112,6 +114,7 @@ impl SubscriptionRecord {
             userinfo: None,
             manual_quota_gb,
             last_updated: current_unix_timestamp(),
+            update_interval_mins: None,
         })
     }
 }
@@ -123,6 +126,9 @@ pub struct UnifiedNode {
     pub subscription_name: String,
     pub original_name: String,
     pub node_type: String,
+    pub server: Option<String>,
+    pub port: Option<u16>,
+    pub udp: Option<bool>,
     pub raw_proxy: serde_json::Value,
 }
 
@@ -339,12 +345,27 @@ pub fn build_unified_node_pool(subs: &[SubscriptionRecord]) -> UnifiedNodePool {
                     );
                 }
 
+                let server = raw_proxy
+                    .get("server")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let port = raw_proxy.get("port").and_then(|v| {
+                    v.as_u64()
+                        .and_then(|p| u16::try_from(p).ok())
+                        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u16>().ok()))
+                });
+                let udp = raw_proxy.get("udp").and_then(|v| v.as_bool());
+
                 nodes.push(UnifiedNode {
                     namespaced_name,
                     subscription_id: sub.id.clone(),
                     subscription_name: sub.name.clone(),
                     original_name: original_name.to_string(),
                     node_type,
+                    server,
+                    port,
+                    udp,
                     raw_proxy,
                 });
                 included_nodes += 1;
@@ -427,6 +448,7 @@ pub async fn fetch_subscription_url(
         userinfo,
         manual_quota_gb: None,
         last_updated: current_unix_timestamp(),
+        update_interval_mins: None,
     })
 }
 
@@ -462,6 +484,7 @@ mod tests {
             userinfo: None,
             manual_quota_gb: Some(100.0),
             last_updated: Some(1_700_000_000),
+            update_interval_mins: None,
         };
 
         let sub_b = SubscriptionRecord {
@@ -482,6 +505,7 @@ mod tests {
             userinfo: None,
             manual_quota_gb: Some(50.0),
             last_updated: Some(1_700_000_001),
+            update_interval_mins: None,
         };
 
         let disabled_sub = SubscriptionRecord {
@@ -502,6 +526,7 @@ mod tests {
             userinfo: None,
             manual_quota_gb: None,
             last_updated: None,
+            update_interval_mins: None,
         };
 
         let pool = build_unified_node_pool(&[sub_a, sub_b, disabled_sub]);
@@ -648,6 +673,7 @@ proxies:
             userinfo: None,
             manual_quota_gb: None,
             last_updated: None,
+            update_interval_mins: None,
         };
 
         let pool = build_unified_node_pool(&[sub]);

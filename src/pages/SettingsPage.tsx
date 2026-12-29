@@ -20,6 +20,10 @@ import {
   Square,
   RotateCw,
   AlertTriangle,
+  Globe,
+  Shield,
+  Gauge,
+  RotateCcw,
 } from "lucide-react";
 import type {
   AppCapabilities,
@@ -27,6 +31,7 @@ import type {
   AppStateSnapshot,
   ListenPolicy,
   MihomoRuntimeStatus,
+  NetworkTakeoverMode,
   ThemeMode,
 } from "../types/ipc";
 import { Badge, ListenPolicyEditor, StatusDot, Switch } from "../components/UiPrimitives";
@@ -51,6 +56,24 @@ interface SettingsPageProps {
   onNotify: (tone: "success" | "error" | "info", msg: string) => void;
 }
 
+const DEFAULT_BYPASS_LIST = [
+  "localhost",
+  "127.0.0.1",
+  "::1",
+  "10.0.0.0/8",
+  "172.16.0.0/12",
+  "192.168.0.0/16",
+  "*.local",
+];
+const DEFAULT_DELAY_TEST_URL = "https://www.gstatic.com/generate_204";
+
+function parseBypassText(raw: string): string[] {
+  return raw
+    .split(/[\n,;]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
 export function SettingsPage({
   hasEmbeddedCore,
   productName,
@@ -70,6 +93,9 @@ export function SettingsPage({
 }: SettingsPageProps) {
   const [tab, setTab] = useState<SettingsTab>("general");
   const [draft, setDraft] = useState<AppSettings>(snapshot.state.settings);
+  const [bypassText, setBypassText] = useState(
+    (snapshot.state.settings.system_proxy_bypass ?? DEFAULT_BYPASS_LIST).join("\n"),
+  );
   const [timeoutInput, setTimeoutInput] = useState(
     String(snapshot.state.settings.discovery_timeout_secs),
   );
@@ -85,6 +111,9 @@ export function SettingsPage({
 
   useEffect(() => {
     setDraft(snapshot.state.settings);
+    setBypassText(
+      (snapshot.state.settings.system_proxy_bypass ?? DEFAULT_BYPASS_LIST).join("\n"),
+    );
     setTimeoutInput(String(snapshot.state.settings.discovery_timeout_secs));
   }, [snapshot.state.settings]);
 
@@ -144,7 +173,7 @@ export function SettingsPage({
 
   const tabs: { id: SettingsTab; label: string; icon: typeof Sliders }[] = [
     { id: "general", label: "常规与启动", icon: Sliders },
-    { id: "network", label: "监听与备份", icon: Network },
+    { id: "network", label: "监听与网络", icon: Network },
     ...(hasEmbeddedCore ? [{ id: "kernel" as const, label: "内核管理", icon: Cpu }] : []),
     { id: "debug", label: "日志与调试", icon: FileText },
     { id: "about", label: "更新与关于", icon: Info },
@@ -282,9 +311,218 @@ export function SettingsPage({
         </div>
       )}
 
-      {/* Tab 2: Listen Policy & Backup */}
+      {/* Tab 2: Listen Policy & Network */}
       {tab === "network" && (
         <div className="space-y-4">
+          {/* System Takeover Mode & Bypass */}
+          <section className="surface-card space-y-4 rounded-xl p-4 text-xs">
+            <div>
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                系统接管模式
+              </h3>
+              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                切换操作系统代理的接管方式；两种模式均在修改前自动持久化原始代理快照并在退出时完整还原。
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {(
+                [
+                  {
+                    id: "pac" as NetworkTakeoverMode,
+                    title: "PAC 智能连接（零提权默认）",
+                    desc: "仅对命中的白名单域名返回代理，未命中流量直接直连本机网络，零延迟损耗。",
+                    icon: ShieldCheck,
+                  },
+                  {
+                    id: "system_proxy" as NetworkTakeoverMode,
+                    title: "系统代理直连（HTTP/SOCKS）",
+                    desc: "将系统 HTTP / HTTPS / SOCKS 代理直接指向本地代理端口，由路由内核与绕过列表分流。",
+                    icon: Globe,
+                  },
+                ] as const
+              ).map((item) => {
+                const Icon = item.icon;
+                const active = (draft.network_takeover_mode ?? "pac") === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setDraft({ ...draft, network_takeover_mode: item.id })}
+                    className={`flex cursor-pointer flex-col items-start rounded-xl border p-3.5 text-left transition-colors ${
+                      active
+                        ? "border-[var(--primary)] bg-[var(--primary-soft)]/50"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-app)] hover:border-[var(--border-strong)]"
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                        <Icon
+                          className={`h-4 w-4 ${active ? "text-[var(--primary)]" : "text-[var(--text-muted)]"}`}
+                          strokeWidth={1.75}
+                        />
+                        <span>{item.title}</span>
+                      </span>
+                      {active && <Badge tone="primary">当前选中</Badge>}
+                    </div>
+                    <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                      {item.desc}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Bypass list editor */}
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-semibold text-[var(--text-primary)]">
+                    系统代理绕过列表（Bypass）
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    在「系统代理直连」模式下生效，每行一个域名、通配符或局域网 CIDR 网段。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBypassText(DEFAULT_BYPASS_LIST.join("\n"));
+                    setDraft({ ...draft, system_proxy_bypass: [...DEFAULT_BYPASS_LIST] });
+                  }}
+                  className="btn-secondary flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                >
+                  <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
+                  <span>恢复默认</span>
+                </button>
+              </div>
+              <textarea
+                rows={4}
+                value={bypassText}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setBypassText(val);
+                  setDraft({ ...draft, system_proxy_bypass: parseBypassText(val) });
+                }}
+                placeholder="localhost&#10;127.0.0.1&#10;192.168.0.0/16&#10;*.local"
+                className="app-input w-full rounded-lg p-2.5 font-mono text-[11px]"
+              />
+            </div>
+          </section>
+
+          {/* TUN Mode & IPv6 / Delay URL (MeiRoute only) */}
+          {hasEmbeddedCore && (
+            <section className="surface-card space-y-4 rounded-xl p-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Shield className="h-4 w-4 text-[var(--primary)]" strokeWidth={1.75} />
+                    <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                      虚拟网卡 TUN 模式
+                    </h3>
+                    <Badge tone={draft.tun_enabled ? "warning" : "muted"}>
+                      {draft.tun_enabled ? "已开启" : "已关闭"}
+                    </Badge>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    在网络层接管不支持系统代理的终端 CLI、游戏或 UWP 应用流量，并自动启用 Fake-IP DNS 增强解析。
+                  </p>
+                </div>
+                <Switch
+                  checked={draft.tun_enabled}
+                  onChange={(tun_enabled) => setDraft({ ...draft, tun_enabled })}
+                  ariaLabel="启用虚拟网卡 TUN 模式"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3 space-y-1.5">
+                  <label className="block font-semibold text-[var(--text-primary)]">
+                    TUN 协议栈（Stack）
+                  </label>
+                  <select
+                    value={draft.tun_stack || "mixed"}
+                    disabled={!draft.tun_enabled}
+                    onChange={(e) => setDraft({ ...draft, tun_stack: e.target.value })}
+                    className="app-input w-full rounded-lg px-2.5 py-1.5 font-mono text-xs disabled:opacity-50"
+                  >
+                    <option value="mixed">mixed（推荐 · TCP 系统栈 + UDP gVisor）</option>
+                    <option value="system">system（原生系统网络栈）</option>
+                    <option value="gvisor">gvisor（纯用户态隔离栈）</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3">
+                  <div>
+                    <p className="font-semibold text-[var(--text-primary)]">DNS 劫持（any:53）</p>
+                    <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                      自动拦截 53 端口 DNS 查询以配合 Fake-IP 规则分流。
+                    </p>
+                  </div>
+                  <Switch
+                    checked={draft.tun_dns_hijack}
+                    disabled={!draft.tun_enabled}
+                    onChange={(tun_dns_hijack) => setDraft({ ...draft, tun_dns_hijack })}
+                    ariaLabel="启用 TUN DNS 劫持"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2 rounded-lg border border-[var(--warning)]/30 bg-[var(--warning-soft)] px-3 py-2 text-[11px] text-[var(--text-primary)]">
+                <AlertTriangle
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--warning)]"
+                  strokeWidth={1.75}
+                />
+                <span className="leading-relaxed">
+                  权限说明：开启 TUN 模式需要操作系统管理员 / root 权限以创建虚拟网卡与系统路由表；如无全局接管终端流量需求，推荐保持关闭并使用默认的零提权 PAC 智能连接模式。
+                </span>
+              </div>
+
+              {/* IPv6 & Delay Test URL */}
+              <div className="grid grid-cols-1 gap-3 border-t border-[var(--border-subtle)] pt-4 md:grid-cols-2">
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3">
+                  <div>
+                    <p className="font-semibold text-[var(--text-primary)]">IPv6 协议支持</p>
+                    <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                      开启后允许内核解析并转发 IPv6 AAAA 流量（需节点支持）。
+                    </p>
+                  </div>
+                  <Switch
+                    checked={draft.ipv6_enabled}
+                    onChange={(ipv6_enabled) => setDraft({ ...draft, ipv6_enabled })}
+                    ariaLabel="启用 IPv6 支持"
+                  />
+                </div>
+
+                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 font-semibold text-[var(--text-primary)]">
+                      <Gauge className="h-3.5 w-3.5 text-[var(--text-muted)]" strokeWidth={1.75} />
+                      <span>节点测速 URL</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft({ ...draft, delay_test_url: DEFAULT_DELAY_TEST_URL })
+                      }
+                      className="cursor-pointer text-[11px] font-medium text-[var(--primary)] hover:underline"
+                    >
+                      恢复默认
+                    </button>
+                  </div>
+                  <input
+                    type="url"
+                    value={draft.delay_test_url}
+                    onChange={(e) => setDraft({ ...draft, delay_test_url: e.target.value })}
+                    placeholder={DEFAULT_DELAY_TEST_URL}
+                    className="app-input w-full rounded-lg px-2.5 py-1.5 font-mono text-[11px]"
+                  />
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Service Ports & Listen Policy */}
           <section className="surface-card space-y-4 rounded-xl p-4 text-xs">
             <div>
               <h3 className="text-sm font-semibold text-[var(--text-primary)]">
@@ -355,11 +593,17 @@ export function SettingsPage({
               <button
                 type="button"
                 disabled={saving}
-                onClick={() => commitSettings(draft)}
+                onClick={() =>
+                  commitSettings({
+                    ...draft,
+                    system_proxy_bypass: parseBypassText(bypassText),
+                    delay_test_url: draft.delay_test_url.trim() || DEFAULT_DELAY_TEST_URL,
+                  })
+                }
                 className="btn-primary flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium"
               >
                 <Save className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span>{saving ? "保存中..." : "保存监听配置"}</span>
+                <span>{saving ? "保存中..." : "保存网络与监听配置"}</span>
               </button>
             </div>
           </section>

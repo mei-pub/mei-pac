@@ -5,6 +5,7 @@ export interface AppCapabilities {
 }
 
 export type ProxyMode = "whitelist" | "global" | "direct";
+export type NetworkTakeoverMode = "pac" | "system_proxy";
 export type RuleType = "domain_exact" | "domain_suffix" | "ip_cidr" | "url_pattern";
 export type RuleAction = "proxy" | "direct";
 export type RuleSource = "manual" | "preset" | "discovery";
@@ -81,6 +82,13 @@ export interface AppSettings {
   log_level: string;
   auto_check_update: boolean;
   discovery_timeout_secs: number;
+  network_takeover_mode: NetworkTakeoverMode;
+  system_proxy_bypass: string[];
+  tun_enabled: boolean;
+  tun_stack: string;
+  tun_dns_hijack: boolean;
+  ipv6_enabled: boolean;
+  delay_test_url: string;
 }
 
 export interface RuleItem {
@@ -241,6 +249,7 @@ export interface SubscriptionSummaryWithRaw {
   manual_quota_gb?: number | null;
   remaining_gb?: number | null;
   last_updated?: number | null;
+  update_interval_mins?: number | null;
 }
 
 export interface UnifiedNodeInfo {
@@ -249,6 +258,9 @@ export interface UnifiedNodeInfo {
   subscription_name: string;
   original_name: string;
   node_type: string;
+  server?: string | null;
+  port?: number | null;
+  udp?: boolean | null;
   delay_ms?: number | null;
 }
 

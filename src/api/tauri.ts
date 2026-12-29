@@ -216,6 +216,22 @@ export async function refreshSubscription(subId: string): Promise<SubscriptionSu
   return invoke<SubscriptionSummaryWithRaw[]>("refresh_subscription", { subId });
 }
 
+export async function updateSubscriptionMeta(params: {
+  subId: string;
+  name: string;
+  url: string | null;
+  enabled: boolean;
+  updateIntervalMins: number | null;
+}): Promise<SubscriptionSummaryWithRaw[]> {
+  if (!isTauriRuntime()) return mockBackend.updateSubscriptionMeta(params);
+  return invoke<SubscriptionSummaryWithRaw[]>("update_subscription_meta", params);
+}
+
+export async function refreshAllSubscriptions(): Promise<SubscriptionSummaryWithRaw[]> {
+  if (!isTauriRuntime()) return mockBackend.refreshAllSubscriptions();
+  return invoke<SubscriptionSummaryWithRaw[]>("refresh_all_subscriptions");
+}
+
 export async function deleteSubscription(subId: string): Promise<SubscriptionSummaryWithRaw[]> {
   if (!isTauriRuntime()) return mockBackend.deleteSubscription(subId);
   return invoke<SubscriptionSummaryWithRaw[]>("delete_subscription", { subId });

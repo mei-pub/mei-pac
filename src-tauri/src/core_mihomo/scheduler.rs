@@ -339,7 +339,7 @@ struct SchedulerState {
     channels: RwLock<Vec<StrategyChannel>>,
     statuses: RwLock<HashMap<String, ChannelRuntimeStatus>>,
     shared_delays: Arc<StdRwLock<HashMap<String, u32>>>,
-    delay_test_url: String,
+    delay_test_url: RwLock<String>,
     delay_timeout_ms: u64,
 }
 
@@ -347,11 +347,12 @@ impl SchedulerState {
     async fn probe_node_set(&self, nodes_to_probe: HashSet<String>) -> HashMap<String, u32> {
         let probed_names: Vec<String> = nodes_to_probe.iter().cloned().collect();
         let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_DELAY_PROBES));
+        let delay_url = self.delay_test_url.read().await.clone();
         let mut join_set = JoinSet::new();
 
         for node_name in nodes_to_probe {
             let controller = Arc::clone(&self.controller);
-            let url = self.delay_test_url.clone();
+            let url = delay_url.clone();
             let timeout_ms = self.delay_timeout_ms;
             let sem = Arc::clone(&semaphore);
 
@@ -439,9 +440,10 @@ impl SchedulerState {
     }
 
     async fn probe_single_node(&self, namespaced_name: &str) -> Option<u32> {
+        let delay_url = self.delay_test_url.read().await.clone();
         let result = self
             .controller
-            .test_node_delay(namespaced_name, &self.delay_test_url, self.delay_timeout_ms)
+            .test_node_delay(namespaced_name, &delay_url, self.delay_timeout_ms)
             .await
             .ok()
             .filter(|&d| d > 0);
@@ -573,7 +575,7 @@ impl StrategyScheduler {
             channels: RwLock::new(channels),
             statuses: RwLock::new(HashMap::new()),
             shared_delays,
-            delay_test_url: config.delay_test_url,
+            delay_test_url: RwLock::new(config.delay_test_url),
             delay_timeout_ms: config.delay_timeout_ms,
         });
 
@@ -618,6 +620,16 @@ impl StrategyScheduler {
         if *self.interval_tx.borrow() != next_interval {
             let _ = self.interval_tx.send(next_interval);
         }
+    }
+
+    pub async fn set_delay_test_url(&self, url: String) {
+        let trimmed = url.trim();
+        let effective = if trimmed.is_empty() {
+            "https://www.gstatic.com/generate_204".to_string()
+        } else {
+            trimmed.to_string()
+        };
+        *self.state.delay_test_url.write().await = effective;
     }
 
     pub fn interval_secs(&self) -> u64 {
@@ -707,6 +719,7 @@ mod tests {
             userinfo,
             manual_quota_gb,
             last_updated: None,
+            update_interval_mins: None,
         }
     }
 
