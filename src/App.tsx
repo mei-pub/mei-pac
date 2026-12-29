@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { Menu, PanelTopOpen } from "lucide-react";
 import * as api from "./api/tauri";
 import type {
@@ -162,6 +163,48 @@ export default function App() {
   useEffect(() => {
     document.title = productName;
   }, [productName]);
+
+  // Listen for navigation events from the native tray popover window & sync state on focus
+  useEffect(() => {
+    const refreshLive = () => {
+      void api.getState().then(setSnapshot).catch(() => {});
+      if (hasEmbeddedCore) {
+        void refreshCoreData().catch(() => {});
+      }
+    };
+
+    window.addEventListener("focus", refreshLive);
+
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    if (api.isTauriRuntime()) {
+      void listen<{ page: PageId; channels_tab?: ChannelsTab | null }>(
+        "tray-navigate",
+        (event) => {
+          const { page, channels_tab } = event.payload;
+          if (page) {
+            setActivePage(page);
+          }
+          if (channels_tab) {
+            setChannelsTab(channels_tab);
+          }
+          refreshLive();
+        },
+      ).then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      });
+    }
+
+    return () => {
+      disposed = true;
+      window.removeEventListener("focus", refreshLive);
+      unlisten?.();
+    };
+  }, [hasEmbeddedCore, refreshCoreData]);
 
   // Sync light / dark / system theme
   const themeSetting = snapshot?.state.settings.theme ?? "system";

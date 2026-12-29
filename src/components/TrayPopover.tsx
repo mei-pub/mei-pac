@@ -6,6 +6,7 @@ import {
   ChevronRight,
   AlertTriangle,
   Check,
+  LayoutDashboard,
   Power,
   X,
 } from "lucide-react";
@@ -25,6 +26,9 @@ import { Badge, StatusDot, Switch, computeQuotaStats, delayTone } from "./UiPrim
 interface TrayPopoverProps {
   open: boolean;
   onClose: () => void;
+  standalone?: boolean;
+  onOpenConsole?: () => void;
+  onSafeQuit?: () => void;
   hasEmbeddedCore: boolean;
   productName: string;
   snapshot: AppStateSnapshot;
@@ -43,6 +47,9 @@ interface TrayPopoverProps {
 export function TrayPopover({
   open,
   onClose,
+  standalone = false,
+  onOpenConsole,
+  onSafeQuit,
   hasEmbeddedCore,
   productName,
   snapshot,
@@ -83,41 +90,44 @@ export function TrayPopover({
     setTimeout(() => setCopied(false), 1500);
   };
 
-  return (
-    <div className="fixed inset-0 z-40" onMouseDown={onClose}>
-      <div
-        onMouseDown={(e) => e.stopPropagation()}
-        className="popover-panel animate-popover absolute top-12 right-3 flex max-h-[calc(100vh-64px)] w-[310px] flex-col overflow-hidden rounded-xl"
-      >
-        {/* Top summary header */}
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-2.5">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-[var(--text-primary)]">
-                {productName} 快捷托盘
-              </span>
-              <Badge tone={pacActive ? "success" : "muted"}>
-                {pacActive ? "PAC 运行中" : "已停用"}
-              </Badge>
-            </div>
-            {hasEmbeddedCore && (
-              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                内核{mihomoStatus?.running ? "运行中" : "未启动"} · 主端口 {mainChannels.length} · 独立端口{" "}
-                {standaloneChannels.length}
-              </p>
-            )}
+  const content = (
+    <div
+      onMouseDown={standalone ? undefined : (e) => e.stopPropagation()}
+      className={
+        standalone
+          ? "flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-elevated)]"
+          : "popover-panel animate-popover absolute top-12 right-3 flex max-h-[calc(100vh-64px)] w-[310px] flex-col overflow-hidden rounded-xl"
+      }
+    >
+      {/* Top summary header */}
+      <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold text-[var(--text-primary)]">
+              {productName} 快捷托盘
+            </span>
+            <Badge tone={pacActive ? "success" : "muted"}>
+              {pacActive ? "PAC 运行中" : "已停用"}
+            </Badge>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭托盘面板"
-            className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
-          >
-            <X className="h-3.5 w-3.5" strokeWidth={1.75} />
-          </button>
+          {hasEmbeddedCore && (
+            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+              内核{mihomoStatus?.running ? "运行中" : "未启动"} · 主端口 {mainChannels.length} · 独立端口{" "}
+              {standaloneChannels.length}
+            </p>
+          )}
         </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="关闭托盘面板"
+          className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+        >
+          <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+        </button>
+      </div>
 
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3.5">
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3.5">
           {/* System PAC + Mode Switch */}
           <div className="flex items-center justify-between rounded-lg bg-[var(--bg-app)] px-3 py-2">
             <div className="flex items-center gap-2">
@@ -373,8 +383,43 @@ export function TrayPopover({
               />
             </div>
           </div>
-        </div>
       </div>
+
+      {(onOpenConsole || onSafeQuit) && (
+        <div className="flex shrink-0 items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5">
+          {onOpenConsole && (
+            <button
+              type="button"
+              onClick={onOpenConsole}
+              className="btn-primary flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+            >
+              <LayoutDashboard className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>打开控制台</span>
+            </button>
+          )}
+          {onSafeQuit && (
+            <button
+              type="button"
+              onClick={onSafeQuit}
+              title="还原系统代理并安全退出"
+              className="btn-secondary flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--danger)] hover:border-[var(--danger)]/40 hover:bg-[var(--danger-soft)]"
+            >
+              <Power className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>安全退出</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  if (standalone) {
+    return content;
+  }
+
+  return (
+    <div className="fixed inset-0 z-40" onMouseDown={onClose}>
+      {content}
     </div>
   );
 }

@@ -6,6 +6,7 @@ import type {
   AppStateSnapshot,
   ChannelExitIpInfo,
   ChannelRuntimeStatus,
+  ChannelsTab,
   DiscoveryMode,
   DiscoveryProbeResult,
   DiscoveryStatus,
@@ -16,6 +17,7 @@ import type {
   MihomoRuntimeStatus,
   PacEvalResult,
   PacStructuredPreview,
+  PageId,
   ProxyMode,
   RuleAction,
   RuleType,
@@ -345,4 +347,26 @@ export async function closeAllMihomoConnections(): Promise<void> {
 export async function getTrafficHistory(): Promise<TrafficSample[]> {
   if (!isTauriRuntime()) return mockBackend.getTrafficHistory();
   return invoke<TrafficSample[]>("get_traffic_history");
+}
+
+// 7. Native Window & Tray Popover Controls
+export async function openMainWindow(
+  page?: PageId,
+  channelsTab?: ChannelsTab,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>("open_main_window", {
+    page: page ?? null,
+    channelsTab: channelsTab ?? null,
+  });
+}
+
+export async function hideTrayPopover(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>("hide_tray_popover");
+}
+
+export async function safeQuit(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>("safe_quit");
 }

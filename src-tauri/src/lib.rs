@@ -16,7 +16,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, Rect, RunEvent, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
+};
 
 #[cfg(feature = "core-mihomo")]
 const PRODUCT_NAME: &str = "MeiRoute";
@@ -24,6 +27,7 @@ const PRODUCT_NAME: &str = "MeiRoute";
 const PRODUCT_NAME: &str = "Mei PAC";
 
 const TRAY_ID: &str = "mei-pac-tray";
+const TRAY_POPOVER_LABEL: &str = "tray-popover";
 const MENU_MODE_SMART: &str = "mode_smart";
 const MENU_MODE_GLOBAL: &str = "mode_global";
 const MENU_MODE_DIRECT: &str = "mode_direct";
@@ -59,10 +63,106 @@ fn get_app_capabilities() -> AppCapabilities {
 }
 
 fn show_main_window(app: &AppHandle) {
+    if let Some(popover) = app.get_webview_window(TRAY_POPOVER_LABEL) {
+        let _ = popover.hide();
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+    }
+}
+
+fn position_and_show_popover(
+    window: &WebviewWindow,
+    tray_rect: Rect,
+    logical_w: f64,
+    logical_h: f64,
+) {
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let phys_w = logical_w * scale;
+    let phys_h = logical_h * scale;
+    let gap = 6.0 * scale;
+    let margin = 8.0 * scale;
+
+    let tray_pos = tray_rect.position.to_physical::<f64>(scale);
+    let tray_size = tray_rect.size.to_physical::<f64>(scale);
+    let tray_center_x = tray_pos.x + tray_size.width / 2.0;
+
+    let mut x = tray_center_x - phys_w / 2.0;
+    #[cfg(target_os = "macos")]
+    let mut y = tray_pos.y + tray_size.height + gap;
+    #[cfg(not(target_os = "macos"))]
+    let mut y = tray_pos.y - phys_h - gap;
+
+    let monitor = window
+        .available_monitors()
+        .ok()
+        .and_then(|monitors| {
+            monitors.into_iter().find(|m| {
+                let p = m.position();
+                let s = m.size();
+                let left = p.x as f64;
+                let top = p.y as f64;
+                let right = left + s.width as f64;
+                let bottom = top + s.height as f64;
+                tray_center_x >= left
+                    && tray_center_x <= right
+                    && tray_pos.y >= top
+                    && tray_pos.y <= bottom
+            })
+        })
+        .or_else(|| window.current_monitor().ok().flatten())
+        .or_else(|| window.primary_monitor().ok().flatten());
+
+    if let Some(mon) = monitor {
+        let mon_pos = mon.position();
+        let mon_size = mon.size();
+        let min_x = mon_pos.x as f64 + margin;
+        let max_x = (mon_pos.x as f64 + mon_size.width as f64 - phys_w - margin).max(min_x);
+        let min_y = mon_pos.y as f64 + margin;
+        let max_y = (mon_pos.y as f64 + mon_size.height as f64 - phys_h - margin).max(min_y);
+        x = x.clamp(min_x, max_x);
+        y = y.clamp(min_y, max_y);
+    }
+
+    let _ = window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+    let _ = window.emit("tray-popover-refresh", ());
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+fn toggle_tray_popover(app: &AppHandle, tray_rect: Rect) {
+    #[cfg(feature = "core-mihomo")]
+    let (win_w, win_h): (f64, f64) = (328.0, 480.0);
+    #[cfg(not(feature = "core-mihomo"))]
+    let (win_w, win_h): (f64, f64) = (292.0, 340.0);
+
+    if let Some(existing) = app.get_webview_window(TRAY_POPOVER_LABEL) {
+        if existing.is_visible().unwrap_or(false) {
+            let _ = existing.hide();
+            return;
+        }
+        position_and_show_popover(&existing, tray_rect, win_w, win_h);
+        return;
+    }
+
+    let builder = WebviewWindowBuilder::new(
+        app,
+        TRAY_POPOVER_LABEL,
+        WebviewUrl::App("index.html?view=tray".into()),
+    )
+    .title(PRODUCT_NAME)
+    .decorations(false)
+    .resizable(false)
+    .skip_taskbar(true)
+    .always_on_top(true)
+    .visible(false)
+    .inner_size(win_w, win_h)
+    .shadow(true);
+
+    if let Ok(window) = builder.build() {
+        position_and_show_popover(&window, tray_rect, win_w, win_h);
     }
 }
 
@@ -110,10 +210,11 @@ fn setup_tray(app: &AppHandle, app_state: Arc<AppState>) -> tauri::Result<()> {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
+                rect,
                 ..
             } = event
             {
-                show_main_window(tray.app_handle());
+                toggle_tray_popover(tray.app_handle(), rect);
             }
         })
         .on_menu_event(move |app, event| match event.id().as_ref() {
@@ -195,6 +296,19 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == TRAY_POPOVER_LABEL {
+                match event {
+                    WindowEvent::Focused(false) => {
+                        let _ = window.hide();
+                    }
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                    _ => {}
+                }
+                return;
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
@@ -222,6 +336,9 @@ pub fn run() {
         commands::pac_cmds::get_log_dir_path,
         commands::pac_cmds::get_app_logs,
         commands::pac_cmds::clear_app_logs,
+        commands::pac_cmds::open_main_window,
+        commands::pac_cmds::hide_tray_popover,
+        commands::pac_cmds::safe_quit,
         commands::discovery_cmds::list_running_apps,
         commands::discovery_cmds::start_discovery,
         commands::discovery_cmds::stop_discovery_and_probe,
@@ -273,6 +390,9 @@ pub fn run() {
         commands::pac_cmds::get_log_dir_path,
         commands::pac_cmds::get_app_logs,
         commands::pac_cmds::clear_app_logs,
+        commands::pac_cmds::open_main_window,
+        commands::pac_cmds::hide_tray_popover,
+        commands::pac_cmds::safe_quit,
         commands::discovery_cmds::list_running_apps,
         commands::discovery_cmds::start_discovery,
         commands::discovery_cmds::stop_discovery_and_probe,

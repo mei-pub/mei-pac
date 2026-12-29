@@ -5,8 +5,9 @@ use crate::model::{
 use crate::pac::{build_structured_preview, evaluate_url, PacEvalResult, PacStructuredPreview};
 use crate::state::{AppState, AppStateSnapshot};
 use crate::sysproxy::ManualProxyConflict;
+use serde::Serialize;
 use std::sync::Arc;
-use tauri::State;
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[tauri::command]
 pub fn get_state(state: State<'_, Arc<AppState>>) -> Result<AppStateSnapshot, String> {
@@ -145,5 +146,46 @@ pub fn get_app_logs(
 #[tauri::command]
 pub fn clear_app_logs(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     state.logs.clear();
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct TrayNavigatePayload {
+    page: String,
+    channels_tab: Option<String>,
+}
+
+#[tauri::command]
+pub fn open_main_window(
+    app: AppHandle,
+    page: Option<String>,
+    channels_tab: Option<String>,
+) -> Result<(), String> {
+    if let Some(popover) = app.get_webview_window("tray-popover") {
+        let _ = popover.hide();
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+    if let Some(page) = page {
+        let _ = app.emit("tray-navigate", TrayNavigatePayload { page, channels_tab });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn hide_tray_popover(app: AppHandle) -> Result<(), String> {
+    if let Some(popover) = app.get_webview_window("tray-popover") {
+        let _ = popover.hide();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn safe_quit(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state.shutdown_cleanup();
+    app.exit(0);
     Ok(())
 }
