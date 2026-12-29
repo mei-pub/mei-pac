@@ -47,6 +47,8 @@ pub struct DiscoveryStatus {
     pub remaining_secs: u64,
     pub observer_port: Option<u16>,
     pub captured_count: usize,
+    #[serde(default)]
+    pub target_app: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -453,6 +455,7 @@ impl AppState {
                     None
                 },
                 captured_count: handle.snapshot().len(),
+                target_app: handle.target_app().map(String::from),
             }
         } else {
             let timeout_secs = self.persisted_clone().settings.discovery_timeout_secs;
@@ -464,6 +467,7 @@ impl AppState {
                 remaining_secs: 0,
                 observer_port: None,
                 captured_count: 0,
+                target_app: None,
             }
         }
     }

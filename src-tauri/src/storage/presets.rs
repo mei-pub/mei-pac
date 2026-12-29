@@ -185,4 +185,86 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn test_bundled_presets_at_least_100_and_google_full_coverage() {
+        let bundle = load_bundled_presets().expect("bundled presets must parse");
+        assert!(
+            bundle.groups.len() >= 100,
+            "expected at least 100 built-in presets, got {}",
+            bundle.groups.len()
+        );
+
+        let mut seen_ids = HashSet::new();
+        let mut default_enabled_ids = Vec::new();
+        for group in &bundle.groups {
+            assert!(
+                seen_ids.insert(group.id.as_str()),
+                "duplicate preset group id: {}",
+                group.id
+            );
+            assert!(
+                !group.category.trim().is_empty(),
+                "preset {} must have a non-empty category",
+                group.id
+            );
+            assert!(
+                !group.rules.is_empty(),
+                "preset {} must have at least one rule",
+                group.id
+            );
+            if group.default_enabled {
+                default_enabled_ids.push(group.id.as_str());
+            }
+        }
+
+        // Only the core 8 presets are enabled by default to keep default PAC lean
+        assert_eq!(default_enabled_ids.len(), 8);
+        for core_id in [
+            "preset_github",
+            "preset_cursor",
+            "preset_openai",
+            "preset_claude",
+            "preset_google",
+            "preset_discord",
+            "preset_telegram",
+            "preset_steam",
+        ] {
+            assert!(
+                default_enabled_ids.contains(&core_id),
+                "core preset {} should be default_enabled",
+                core_id
+            );
+        }
+
+        // Verify Google full ecosystem coverage (Google, YouTube, Gemini, Antigravity, Firebase, Cloud)
+        let google_group = bundle
+            .groups
+            .iter()
+            .find(|g| g.id == "preset_google")
+            .expect("preset_google must exist");
+        let google_patterns: HashSet<&str> = google_group
+            .rules
+            .iter()
+            .map(|r| r.pattern.as_str())
+            .collect();
+        for domain in [
+            "google.com",
+            "googleapis.com",
+            "youtube.com",
+            "youtu.be",
+            "gemini.google.com",
+            "aistudio.google.com",
+            "antigravity.google",
+            "deepmind.google",
+            "firebase.google.com",
+            "cloud.google.com",
+        ] {
+            assert!(
+                google_patterns.contains(domain),
+                "preset_google must cover {}",
+                domain
+            );
+        }
+    }
 }

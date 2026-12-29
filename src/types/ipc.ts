@@ -147,6 +147,7 @@ export interface DiscoveryStatus {
   remaining_secs: number;
   observer_port?: number | null;
   captured_count: number;
+  target_app?: string | null;
 }
 
 export interface AppStateSnapshot {
@@ -165,6 +166,32 @@ export interface PacEvalResult {
   matched_rule?: string | null;
   normalized_url: string;
   https_path_stripped: boolean;
+}
+
+export interface PacPreviewRule {
+  group_name: string;
+  rule_type: RuleType;
+  pattern: string;
+  action: RuleAction;
+  target_directive: string;
+}
+
+export interface PacPreviewStage {
+  id: string;
+  order: number;
+  title: string;
+  description: string;
+  action_summary: string;
+  rules: PacPreviewRule[];
+}
+
+export interface PacStructuredPreview {
+  proxy_mode: ProxyMode;
+  diagnostic_mode?: DiscoveryMode | null;
+  default_directive: string;
+  fallback_directive: string;
+  total_rules: number;
+  stages: PacPreviewStage[];
 }
 
 export interface ProbeSuggestion {

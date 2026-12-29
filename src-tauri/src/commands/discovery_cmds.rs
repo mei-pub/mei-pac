@@ -1,14 +1,24 @@
-use crate::discovery::{probe_candidates, suggest_wildcard_merges, DiscoverySession};
+use crate::discovery::{
+    list_running_apps as query_running_apps, probe_candidates, suggest_wildcard_merges,
+    DiscoverySession, DiscoverySessionConfig,
+};
 use crate::model::DiscoveryMode;
 use crate::state::{AppState, AppStateSnapshot, DiscoveryProbeResult, DiscoveryStatus};
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::State;
+
+#[tauri::command]
+pub fn list_running_apps() -> Vec<String> {
+    query_running_apps()
+}
 
 #[tauri::command]
 pub async fn start_discovery(
     state: State<'_, Arc<AppState>>,
     mode: DiscoveryMode,
     timeout_secs: Option<u64>,
+    target_app: Option<String>,
 ) -> Result<DiscoveryStatus, String> {
     // Stop any previously active discovery session first
     {
@@ -29,7 +39,10 @@ pub async fn start_discovery(
         app_state_for_restore.reconcile_pac_and_sysproxy();
     });
 
-    let handle = DiscoverySession::start(mode, timeout, on_restore)
+    let mut cfg = DiscoverySessionConfig::new(mode, Duration::from_secs(timeout));
+    cfg.target_app = target_app;
+
+    let handle = DiscoverySession::start_with_config(cfg, on_restore)
         .await
         .map_err(|e| e.to_string())?;
 

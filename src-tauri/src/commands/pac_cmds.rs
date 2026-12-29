@@ -1,7 +1,7 @@
 use crate::model::{
     AppGroup, AppSettings, ExternalPortConfig, ProxyMode, RuleAction, RuleType,
 };
-use crate::pac::{evaluate_url, PacEvalResult};
+use crate::pac::{build_structured_preview, evaluate_url, PacEvalResult, PacStructuredPreview};
 use crate::state::{AppState, AppStateSnapshot};
 use crate::sysproxy::ManualProxyConflict;
 use std::sync::Arc;
@@ -84,6 +84,14 @@ pub async fn save_settings(
 #[tauri::command]
 pub fn preview_pac(state: State<'_, Arc<AppState>>) -> Result<String, String> {
     Ok(state.pac_state.compiled_script())
+}
+
+#[tauri::command]
+pub fn get_pac_structured_preview(
+    state: State<'_, Arc<AppState>>,
+) -> Result<PacStructuredPreview, String> {
+    let input = state.current_pac_compile_input();
+    Ok(build_structured_preview(&input))
 }
 
 #[tauri::command]

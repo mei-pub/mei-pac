@@ -319,11 +319,19 @@ export default function App() {
     }
   };
 
-  const handleStartDiscovery = async (mode: DiscoveryMode, timeoutSecs?: number | null) => {
+  const handleStartDiscovery = async (
+    mode: DiscoveryMode,
+    timeoutSecs?: number | null,
+    targetApp?: string | null,
+  ) => {
     try {
-      const status = await api.startDiscovery(mode, timeoutSecs);
+      const status = await api.startDiscovery(mode, timeoutSecs, targetApp);
       setSnapshot((prev) => (prev ? { ...prev, discovery_status: status } : prev));
-      notify("info", mode === "incremental" ? "已开启增量发现模式" : "已开启全量发现模式");
+      const scopeHint = status.target_app ? `（限定应用：${status.target_app}）` : "";
+      notify(
+        "info",
+        (mode === "incremental" ? "已开启增量发现模式" : "已开启全量发现模式") + scopeHint,
+      );
     } catch (err) {
       notify("error", err instanceof Error ? err.message : String(err));
     }
@@ -668,6 +676,7 @@ export default function App() {
                 hasEmbeddedCore={hasEmbeddedCore}
                 snapshot={snapshot}
                 probeResult={probeResult}
+                onListRunningApps={api.listRunningApps}
                 onStartDiscovery={handleStartDiscovery}
                 onStopAndProbe={handleStopAndProbe}
                 onApplySuggestions={handleApplyDiscovery}
@@ -716,6 +725,7 @@ export default function App() {
                 pacRevision={snapshot.pac_revision}
                 pacUrl={snapshot.pac_url}
                 onLoadPacScript={api.previewPac}
+                onLoadStructuredPreview={api.getPacStructuredPreview}
                 onEvaluateUrl={api.evaluatePacUrl}
                 onNotify={notify}
               />

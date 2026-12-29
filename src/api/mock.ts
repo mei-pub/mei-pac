@@ -11,6 +11,8 @@ import type {
   ManualProxyConflict,
   MihomoRuntimeStatus,
   PacEvalResult,
+  PacPreviewRule,
+  PacStructuredPreview,
   PersistedState,
   ProxyMode,
   RuleAction,
@@ -281,6 +283,7 @@ let mockDiscovery: DiscoveryStatus = {
   remaining_secs: 0,
   observer_port: null,
   captured_count: 0,
+  target_app: null,
 };
 
 let mockSubscriptions: SubscriptionSummaryWithRaw[] = [
@@ -614,6 +617,94 @@ export const mockBackend = {
     return buildPacScript();
   },
 
+  async getPacStructuredPreview(): Promise<PacStructuredPreview> {
+    const proxyTarget = HAS_EMBEDDED_CORE
+      ? `PROXY 127.0.0.1:${mockState.settings.main_proxy_port}`
+      : (() => {
+          const def =
+            mockState.external_ports.find((p) => p.is_default && p.enabled) ??
+            mockState.external_ports[0];
+          return def
+            ? `${def.protocol === "socks5" ? "SOCKS5" : "PROXY"} ${def.host}:${def.port}`
+            : "DIRECT";
+        })();
+
+    const directRules: PacPreviewRule[] = [];
+    const proxyRules: PacPreviewRule[] = [];
+    for (const g of allGroups()) {
+      if (!g.enabled) continue;
+      for (const r of g.rules) {
+        if (!r.enabled) continue;
+        const item: PacPreviewRule = {
+          group_name: g.name,
+          rule_type: r.rule_type,
+          pattern: r.pattern,
+          action: r.action,
+          target_directive: r.action === "direct" ? "DIRECT" : proxyTarget,
+        };
+        if (r.action === "direct") directRules.push(item);
+        else proxyRules.push(item);
+      }
+    }
+
+    return {
+      proxy_mode: mockState.proxy_mode,
+      diagnostic_mode: mockDiscovery.active ? mockDiscovery.mode : null,
+      default_directive: proxyTarget,
+      fallback_directive: mockState.proxy_mode === "global" ? proxyTarget : "DIRECT",
+      total_rules: directRules.length + proxyRules.length,
+      stages: [
+        {
+          id: "lan_bypass",
+          order: 1,
+          title: "局域网与回环直连",
+          description: "本机回环、单标签主机名、.local 及私网段始终直连，零 DNS 阻塞。",
+          action_summary: "DIRECT",
+          rules: [
+            {
+              group_name: "内置系统保护",
+              rule_type: "domain_suffix",
+              pattern: "localhost / *.local",
+              action: "direct",
+              target_directive: "DIRECT",
+            },
+            {
+              group_name: "内置系统保护",
+              rule_type: "ip_cidr",
+              pattern: "127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16",
+              action: "direct",
+              target_directive: "DIRECT",
+            },
+          ],
+        },
+        {
+          id: "direct_exceptions",
+          order: 2,
+          title: "例外直连规则",
+          description: "优先于代理规则评估，命中即强制直连。",
+          action_summary: "DIRECT",
+          rules: directRules,
+        },
+        {
+          id: "proxy_rules",
+          order: 3,
+          title: "智能代理规则",
+          description: "按 精确域名 → 最长后缀 → 字面 IP/CIDR → URL 模式 顺序匹配。",
+          action_summary: proxyTarget,
+          rules: proxyRules,
+        },
+        {
+          id: "fallback",
+          order: 4,
+          title: "兜底策略",
+          description: "白名单优先：未命中任何智能连接规则的流量一律直连放行。",
+          action_summary: mockState.proxy_mode === "global" ? proxyTarget : "DIRECT",
+          rules: [],
+        },
+      ],
+    };
+  },
+
   async evaluatePacUrl(rawUrl: string): Promise<PacEvalResult> {
     const trimmed = rawUrl.trim();
     const withScheme = trimmed.includes("://") ? trimmed : `https://${trimmed}`;
@@ -703,8 +794,17 @@ export const mockBackend = {
     return "~/Library/Logs/MeiPAC";
   },
 
-  async startDiscovery(mode: DiscoveryMode, timeoutSecs?: number | null): Promise<DiscoveryStatus> {
+  async listRunningApps(): Promise<string[]> {
+    return ["Cursor", "Google Chrome", "Discord", "Telegram", "Python", "node", "Slack"];
+  },
+
+  async startDiscovery(
+    mode: DiscoveryMode,
+    timeoutSecs?: number | null,
+    targetApp?: string | null,
+  ): Promise<DiscoveryStatus> {
     const secs = timeoutSecs ?? mockState.settings.discovery_timeout_secs;
+    const normalizedApp = targetApp?.trim() ? targetApp.trim() : null;
     mockDiscoveryStartedAt = Date.now();
     mockDiscovery = {
       active: true,
@@ -714,6 +814,7 @@ export const mockBackend = {
       remaining_secs: secs,
       observer_port: 17910,
       captured_count: 2,
+      target_app: normalizedApp,
     };
     return mockDiscovery;
   },

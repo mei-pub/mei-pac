@@ -1,49 +1,212 @@
 {
-  "version": "1.0.0",
+  "version": "2.0.0",
   "groups": [
     {
-      "id": "preset_github",
-      "name": "GitHub",
-      "category": "developer",
-      "icon": "github",
+      "id": "preset_openai",
+      "name": "OpenAI / ChatGPT",
+      "category": "AI 与智能体",
+      "icon": "openai",
       "default_enabled": true,
       "rules": [
         {
-          "id": "gh_main",
+          "id": "openai_com",
           "rule_type": "domain_suffix",
-          "pattern": "github.com",
+          "pattern": "openai.com",
           "action": "proxy",
           "enabled": true,
           "source": "preset"
         },
         {
-          "id": "gh_usercontent",
+          "id": "chatgpt_com",
           "rule_type": "domain_suffix",
-          "pattern": "githubusercontent.com",
+          "pattern": "chatgpt.com",
           "action": "proxy",
           "enabled": true,
           "source": "preset"
         },
         {
-          "id": "gh_assets",
+          "id": "oaistatic_com",
           "rule_type": "domain_suffix",
-          "pattern": "githubassets.com",
+          "pattern": "oaistatic.com",
           "action": "proxy",
           "enabled": true,
           "source": "preset"
         },
         {
-          "id": "gh_io",
+          "id": "oaiusercontent_com",
           "rule_type": "domain_suffix",
-          "pattern": "github.io",
+          "pattern": "oaiusercontent.com",
           "action": "proxy",
           "enabled": true,
           "source": "preset"
         },
         {
-          "id": "gh_copilot",
+          "id": "sora_com",
           "rule_type": "domain_suffix",
-          "pattern": "githubcopilot.com",
+          "pattern": "sora.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_claude",
+      "name": "Anthropic / Claude",
+      "category": "AI 与智能体",
+      "icon": "claude",
+      "default_enabled": true,
+      "rules": [
+        {
+          "id": "claude_ai",
+          "rule_type": "domain_suffix",
+          "pattern": "claude.ai",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "anthropic_com",
+          "rule_type": "domain_suffix",
+          "pattern": "anthropic.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "claude_usercontent",
+          "rule_type": "domain_suffix",
+          "pattern": "claudeusercontent.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "claude_com",
+          "rule_type": "domain_suffix",
+          "pattern": "claude.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_gemini",
+      "name": "Google Gemini & AI Studio",
+      "category": "AI 与智能体",
+      "icon": "sparkles",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "gemini_gemini_google_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "gemini.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gemini_aistudio_google_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "aistudio.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gemini_generativelanguage_googleapis_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "generativelanguage.googleapis.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gemini_alkalimakersuite_pa_clients6_google_com_4",
+          "rule_type": "domain_suffix",
+          "pattern": "alkalimakersuite-pa.clients6.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gemini_makersuite_google_com_5",
+          "rule_type": "domain_suffix",
+          "pattern": "makersuite.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gemini_geller_pa_googleapis_com_6",
+          "rule_type": "domain_suffix",
+          "pattern": "geller-pa.googleapis.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gemini_proactivebackend_pa_googleapis_com_7",
+          "rule_type": "domain_suffix",
+          "pattern": "proactivebackend-pa.googleapis.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_antigravity",
+      "name": "Antigravity & DeepMind",
+      "category": "AI 与智能体",
+      "icon": "sparkles",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "antigravity_antigravity_google_1",
+          "rule_type": "domain_suffix",
+          "pattern": "antigravity.google",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "antigravity_deepmind_google_2",
+          "rule_type": "domain_suffix",
+          "pattern": "deepmind.google",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "antigravity_deepmind_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "deepmind.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "antigravity_labs_google_4",
+          "rule_type": "domain_suffix",
+          "pattern": "labs.google",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "antigravity_notebooklm_google_com_5",
+          "rule_type": "domain_suffix",
+          "pattern": "notebooklm.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "antigravity_jules_google_com_6",
+          "rule_type": "domain_suffix",
+          "pattern": "jules.google.com",
           "action": "proxy",
           "enabled": true,
           "source": "preset"
@@ -53,7 +216,7 @@
     {
       "id": "preset_cursor",
       "name": "Cursor",
-      "category": "ai",
+      "category": "AI 与智能体",
       "icon": "cursor",
       "default_enabled": true,
       "rules": [
@@ -92,40 +255,24 @@
       ]
     },
     {
-      "id": "preset_openai",
-      "name": "OpenAI / ChatGPT",
-      "category": "ai",
-      "icon": "openai",
-      "default_enabled": true,
+      "id": "preset_perplexity",
+      "name": "Perplexity",
+      "category": "AI 与智能体",
+      "icon": "search",
+      "default_enabled": false,
       "rules": [
         {
-          "id": "openai_com",
+          "id": "perplexity_perplexity_ai_1",
           "rule_type": "domain_suffix",
-          "pattern": "openai.com",
+          "pattern": "perplexity.ai",
           "action": "proxy",
           "enabled": true,
           "source": "preset"
         },
         {
-          "id": "chatgpt_com",
+          "id": "perplexity_pplx_ai_2",
           "rule_type": "domain_suffix",
-          "pattern": "chatgpt.com",
-          "action": "proxy",
-          "enabled": true,
-          "source": "preset"
-        },
-        {
-          "id": "oaistatic_com",
-          "rule_type": "domain_suffix",
-          "pattern": "oaistatic.com",
-          "action": "proxy",
-          "enabled": true,
-          "source": "preset"
-        },
-        {
-          "id": "oaiusercontent_com",
-          "rule_type": "domain_suffix",
-          "pattern": "oaiusercontent.com",
+          "pattern": "pplx.ai",
           "action": "proxy",
           "enabled": true,
           "source": "preset"
@@ -133,32 +280,458 @@
       ]
     },
     {
-      "id": "preset_claude",
-      "name": "Claude",
-      "category": "ai",
-      "icon": "claude",
-      "default_enabled": true,
+      "id": "preset_xai",
+      "name": "xAI / Grok",
+      "category": "AI 与智能体",
+      "icon": "sparkles",
+      "default_enabled": false,
       "rules": [
         {
-          "id": "claude_ai",
+          "id": "xai_x_ai_1",
           "rule_type": "domain_suffix",
-          "pattern": "claude.ai",
+          "pattern": "x.ai",
           "action": "proxy",
           "enabled": true,
           "source": "preset"
         },
         {
-          "id": "anthropic_com",
+          "id": "xai_grok_com_2",
           "rule_type": "domain_suffix",
-          "pattern": "anthropic.com",
+          "pattern": "grok.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_midjourney",
+      "name": "Midjourney",
+      "category": "AI 与智能体",
+      "icon": "image",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "midjourney_midjourney_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "midjourney.com",
           "action": "proxy",
           "enabled": true,
           "source": "preset"
         },
         {
-          "id": "claude_usercontent",
+          "id": "midjourney_mj_run_2",
           "rule_type": "domain_suffix",
-          "pattern": "claudeusercontent.com",
+          "pattern": "mj.run",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_huggingface",
+      "name": "Hugging Face",
+      "category": "AI 与智能体",
+      "icon": "cpu",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "huggingface_huggingface_co_1",
+          "rule_type": "domain_suffix",
+          "pattern": "huggingface.co",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "huggingface_hf_co_2",
+          "rule_type": "domain_suffix",
+          "pattern": "hf.co",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "huggingface_hf_space_3",
+          "rule_type": "domain_suffix",
+          "pattern": "hf.space",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_windsurf",
+      "name": "Windsurf / Codeium",
+      "category": "AI 与智能体",
+      "icon": "code",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "windsurf_codeium_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "codeium.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "windsurf_windsurf_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "windsurf.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "windsurf_codeiumdata_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "codeiumdata.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_github_copilot",
+      "name": "GitHub Copilot",
+      "category": "AI 与智能体",
+      "icon": "code",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "github_copilot_githubcopilot_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "githubcopilot.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "github_copilot_copilot_proxy_githubusercontent_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "copilot-proxy.githubusercontent.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "github_copilot_origin_tracker_githubusercontent_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "origin-tracker.githubusercontent.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_poe",
+      "name": "Poe",
+      "category": "AI 与智能体",
+      "icon": "message-square",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "poe_poe_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "poe.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "poe_poecdn_net_2",
+          "rule_type": "domain_suffix",
+          "pattern": "poecdn.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_replit",
+      "name": "Replit",
+      "category": "AI 与智能体",
+      "icon": "terminal",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "replit_replit_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "replit.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "replit_repl_co_2",
+          "rule_type": "domain_suffix",
+          "pattern": "repl.co",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "replit_replit_dev_3",
+          "rule_type": "domain_suffix",
+          "pattern": "replit.dev",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_elevenlabs",
+      "name": "ElevenLabs",
+      "category": "AI 与智能体",
+      "icon": "audio-lines",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "elevenlabs_elevenlabs_io_1",
+          "rule_type": "domain_suffix",
+          "pattern": "elevenlabs.io",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_runway",
+      "name": "Runway",
+      "category": "AI 与智能体",
+      "icon": "film",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "runway_runwayml_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "runwayml.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "runway_runway_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "runway.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_suno",
+      "name": "Suno",
+      "category": "AI 与智能体",
+      "icon": "music",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "suno_suno_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "suno.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "suno_suno_ai_2",
+          "rule_type": "domain_suffix",
+          "pattern": "suno.ai",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_civitai",
+      "name": "Civitai",
+      "category": "AI 与智能体",
+      "icon": "image",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "civitai_civitai_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "civitai.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_mistral",
+      "name": "Mistral AI",
+      "category": "AI 与智能体",
+      "icon": "cpu",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "mistral_mistral_ai_1",
+          "rule_type": "domain_suffix",
+          "pattern": "mistral.ai",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_cohere",
+      "name": "Cohere",
+      "category": "AI 与智能体",
+      "icon": "cpu",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "cohere_cohere_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "cohere.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "cohere_cohere_ai_2",
+          "rule_type": "domain_suffix",
+          "pattern": "cohere.ai",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_groq",
+      "name": "Groq",
+      "category": "AI 与智能体",
+      "icon": "zap",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "groq_groq_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "groq.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_openrouter",
+      "name": "OpenRouter",
+      "category": "AI 与智能体",
+      "icon": "route",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "openrouter_openrouter_ai_1",
+          "rule_type": "domain_suffix",
+          "pattern": "openrouter.ai",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_together",
+      "name": "Together AI",
+      "category": "AI 与智能体",
+      "icon": "cpu",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "together_together_ai_1",
+          "rule_type": "domain_suffix",
+          "pattern": "together.ai",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "together_together_xyz_2",
+          "rule_type": "domain_suffix",
+          "pattern": "together.xyz",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_character_ai",
+      "name": "Character.AI",
+      "category": "AI 与智能体",
+      "icon": "bot",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "character_ai_character_ai_1",
+          "rule_type": "domain_suffix",
+          "pattern": "character.ai",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_stability",
+      "name": "Stability AI",
+      "category": "AI 与智能体",
+      "icon": "image",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "stability_stability_ai_1",
+          "rule_type": "domain_suffix",
+          "pattern": "stability.ai",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "stability_dreamstudio_ai_2",
+          "rule_type": "domain_suffix",
+          "pattern": "dreamstudio.ai",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_vercel_v0",
+      "name": "Vercel v0",
+      "category": "AI 与智能体",
+      "icon": "sparkles",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "vercel_v0_v0_dev_1",
+          "rule_type": "domain_suffix",
+          "pattern": "v0.dev",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "vercel_v0_v0_app_2",
+          "rule_type": "domain_suffix",
+          "pattern": "v0.app",
           "action": "proxy",
           "enabled": true,
           "source": "preset"
@@ -167,8 +740,8 @@
     },
     {
       "id": "preset_google",
-      "name": "Google",
-      "category": "search",
+      "name": "Google 全线服务",
+      "category": "Google 全家桶",
       "icon": "google",
       "default_enabled": true,
       "rules": [
@@ -213,9 +786,1507 @@
           "source": "preset"
         },
         {
+          "id": "youtu_be",
+          "rule_type": "domain_suffix",
+          "pattern": "youtu.be",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
           "id": "googlevideo_com",
           "rule_type": "domain_suffix",
           "pattern": "googlevideo.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "ytimg_com",
+          "rule_type": "domain_suffix",
+          "pattern": "ytimg.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gemini_google_com",
+          "rule_type": "domain_suffix",
+          "pattern": "gemini.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "aistudio_google_com",
+          "rule_type": "domain_suffix",
+          "pattern": "aistudio.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "antigravity_google",
+          "rule_type": "domain_suffix",
+          "pattern": "antigravity.google",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "deepmind_google",
+          "rule_type": "domain_suffix",
+          "pattern": "deepmind.google",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "firebase_google_com",
+          "rule_type": "domain_suffix",
+          "pattern": "firebase.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "cloud_google_com",
+          "rule_type": "domain_suffix",
+          "pattern": "cloud.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gvt1_com",
+          "rule_type": "domain_suffix",
+          "pattern": "gvt1.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gvt2_com",
+          "rule_type": "domain_suffix",
+          "pattern": "gvt2.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "ggpht_com",
+          "rule_type": "domain_suffix",
+          "pattern": "ggpht.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gmail_com",
+          "rule_type": "domain_suffix",
+          "pattern": "gmail.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "withgoogle_com",
+          "rule_type": "domain_suffix",
+          "pattern": "withgoogle.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "g_co",
+          "rule_type": "domain_suffix",
+          "pattern": "g.co",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "goo_gl",
+          "rule_type": "domain_suffix",
+          "pattern": "goo.gl",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_com_hk",
+          "rule_type": "domain_suffix",
+          "pattern": "google.com.hk",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_youtube",
+      "name": "YouTube",
+      "category": "Google 全家桶",
+      "icon": "youtube",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "youtube_youtube_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "youtube.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "youtube_youtu_be_2",
+          "rule_type": "domain_suffix",
+          "pattern": "youtu.be",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "youtube_googlevideo_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "googlevideo.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "youtube_ytimg_com_4",
+          "rule_type": "domain_suffix",
+          "pattern": "ytimg.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "youtube_ggpht_com_5",
+          "rule_type": "domain_suffix",
+          "pattern": "ggpht.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "youtube_youtube_nocookie_com_6",
+          "rule_type": "domain_suffix",
+          "pattern": "youtube-nocookie.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "youtube_yt_be_7",
+          "rule_type": "domain_suffix",
+          "pattern": "yt.be",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_gmail_workspace",
+      "name": "Gmail 与 Workspace",
+      "category": "Google 全家桶",
+      "icon": "mail",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "gmail_workspace_mail_google_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "mail.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gmail_workspace_gmail_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "gmail.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gmail_workspace_workspace_google_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "workspace.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gmail_workspace_calendar_google_com_4",
+          "rule_type": "domain_suffix",
+          "pattern": "calendar.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gmail_workspace_meet_google_com_5",
+          "rule_type": "domain_suffix",
+          "pattern": "meet.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gmail_workspace_chat_google_com_6",
+          "rule_type": "domain_suffix",
+          "pattern": "chat.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gmail_workspace_contacts_google_com_7",
+          "rule_type": "domain_suffix",
+          "pattern": "contacts.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_google_drive",
+      "name": "Google Drive & Docs",
+      "category": "Google 全家桶",
+      "icon": "hard-drive",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "google_drive_drive_google_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "drive.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_drive_docs_google_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "docs.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_drive_sheets_google_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "sheets.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_drive_slides_google_com_4",
+          "rule_type": "domain_suffix",
+          "pattern": "slides.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_drive_forms_google_com_5",
+          "rule_type": "domain_suffix",
+          "pattern": "forms.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_drive_googleusercontent_com_6",
+          "rule_type": "domain_suffix",
+          "pattern": "googleusercontent.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_google_cloud",
+      "name": "Google Cloud & Firebase",
+      "category": "Google 全家桶",
+      "icon": "cloud",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "google_cloud_cloud_google_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "cloud.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_cloud_console_cloud_google_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "console.cloud.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_cloud_firebase_google_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "firebase.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_cloud_firebaseio_com_4",
+          "rule_type": "domain_suffix",
+          "pattern": "firebaseio.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_cloud_firebaseapp_com_5",
+          "rule_type": "domain_suffix",
+          "pattern": "firebaseapp.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_cloud_web_app_6",
+          "rule_type": "domain_suffix",
+          "pattern": "web.app",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_cloud_appspot_com_7",
+          "rule_type": "domain_suffix",
+          "pattern": "appspot.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_cloud_gcr_io_8",
+          "rule_type": "domain_suffix",
+          "pattern": "gcr.io",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_cloud_pkg_dev_9",
+          "rule_type": "domain_suffix",
+          "pattern": "pkg.dev",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_google_colab",
+      "name": "Google Colab & Kaggle",
+      "category": "Google 全家桶",
+      "icon": "book-open",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "google_colab_colab_research_google_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "colab.research.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_colab_colab_google_2",
+          "rule_type": "domain_suffix",
+          "pattern": "colab.google",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_colab_kaggle_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "kaggle.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_colab_kaggleusercontent_com_4",
+          "rule_type": "domain_suffix",
+          "pattern": "kaggleusercontent.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_google_play",
+      "name": "Google Play & Android",
+      "category": "Google 全家桶",
+      "icon": "smartphone",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "google_play_play_google_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "play.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_play_android_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "android.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_play_gvt1_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "gvt1.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_play_gvt2_com_4",
+          "rule_type": "domain_suffix",
+          "pattern": "gvt2.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_play_xn_ngstr_lra8j_com_5",
+          "rule_type": "domain_suffix",
+          "pattern": "xn--ngstr-lra8j.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_chrome_webstore",
+      "name": "Chrome Web Store & Chromium",
+      "category": "Google 全家桶",
+      "icon": "chrome",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "chrome_webstore_chromewebstore_google_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "chromewebstore.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "chrome_webstore_chrome_google_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "chrome.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "chrome_webstore_chromium_org_3",
+          "rule_type": "domain_suffix",
+          "pattern": "chromium.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "chrome_webstore_clients2_google_com_4",
+          "rule_type": "domain_suffix",
+          "pattern": "clients2.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "chrome_webstore_update_googleapis_com_5",
+          "rule_type": "domain_suffix",
+          "pattern": "update.googleapis.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_github",
+      "name": "GitHub",
+      "category": "开发与云平台",
+      "icon": "github",
+      "default_enabled": true,
+      "rules": [
+        {
+          "id": "gh_main",
+          "rule_type": "domain_suffix",
+          "pattern": "github.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gh_usercontent",
+          "rule_type": "domain_suffix",
+          "pattern": "githubusercontent.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gh_assets",
+          "rule_type": "domain_suffix",
+          "pattern": "githubassets.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gh_io",
+          "rule_type": "domain_suffix",
+          "pattern": "github.io",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gh_copilot",
+          "rule_type": "domain_suffix",
+          "pattern": "githubcopilot.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gh_cr",
+          "rule_type": "domain_suffix",
+          "pattern": "ghcr.io",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gh_dev",
+          "rule_type": "domain_suffix",
+          "pattern": "github.dev",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_gitlab",
+      "name": "GitLab",
+      "category": "开发与云平台",
+      "icon": "git-branch",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "gitlab_gitlab_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "gitlab.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gitlab_gitlab_io_2",
+          "rule_type": "domain_suffix",
+          "pattern": "gitlab.io",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "gitlab_gitlab_static_net_3",
+          "rule_type": "domain_suffix",
+          "pattern": "gitlab-static.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_docker",
+      "name": "Docker Hub",
+      "category": "开发与云平台",
+      "icon": "box",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "docker_docker_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "docker.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "docker_docker_io_2",
+          "rule_type": "domain_suffix",
+          "pattern": "docker.io",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "docker_hub_docker_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "hub.docker.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "docker_registry_1_docker_io_4",
+          "rule_type": "domain_suffix",
+          "pattern": "registry-1.docker.io",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "docker_production_cloudflare_docker_com_5",
+          "rule_type": "domain_suffix",
+          "pattern": "production.cloudflare.docker.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_npm",
+      "name": "npm / Node.js",
+      "category": "开发与云平台",
+      "icon": "package",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "npm_npmjs_org_1",
+          "rule_type": "domain_suffix",
+          "pattern": "npmjs.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "npm_npmjs_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "npmjs.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "npm_nodejs_org_3",
+          "rule_type": "domain_suffix",
+          "pattern": "nodejs.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "npm_yarnpkg_com_4",
+          "rule_type": "domain_suffix",
+          "pattern": "yarnpkg.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "npm_pnpm_io_5",
+          "rule_type": "domain_suffix",
+          "pattern": "pnpm.io",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_pypi",
+      "name": "PyPI",
+      "category": "开发与云平台",
+      "icon": "package",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "pypi_pypi_org_1",
+          "rule_type": "domain_suffix",
+          "pattern": "pypi.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "pypi_pythonhosted_org_2",
+          "rule_type": "domain_suffix",
+          "pattern": "pythonhosted.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "pypi_python_org_3",
+          "rule_type": "domain_suffix",
+          "pattern": "python.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_crates",
+      "name": "crates.io / Rust",
+      "category": "开发与云平台",
+      "icon": "package",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "crates_crates_io_1",
+          "rule_type": "domain_suffix",
+          "pattern": "crates.io",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "crates_rust_lang_org_2",
+          "rule_type": "domain_suffix",
+          "pattern": "rust-lang.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "crates_docs_rs_3",
+          "rule_type": "domain_suffix",
+          "pattern": "docs.rs",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "crates_rustup_rs_4",
+          "rule_type": "domain_suffix",
+          "pattern": "rustup.rs",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_golang",
+      "name": "Go / pkg.go.dev",
+      "category": "开发与云平台",
+      "icon": "code",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "golang_go_dev_1",
+          "rule_type": "domain_suffix",
+          "pattern": "go.dev",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "golang_golang_org_2",
+          "rule_type": "domain_suffix",
+          "pattern": "golang.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "golang_proxy_golang_org_3",
+          "rule_type": "domain_suffix",
+          "pattern": "proxy.golang.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "golang_sum_golang_org_4",
+          "rule_type": "domain_suffix",
+          "pattern": "sum.golang.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_homebrew",
+      "name": "Homebrew",
+      "category": "开发与云平台",
+      "icon": "terminal",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "homebrew_brew_sh_1",
+          "rule_type": "domain_suffix",
+          "pattern": "brew.sh",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "homebrew_formulae_brew_sh_2",
+          "rule_type": "domain_suffix",
+          "pattern": "formulae.brew.sh",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "homebrew_ghcr_io_3",
+          "rule_type": "domain_suffix",
+          "pattern": "ghcr.io",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_stackoverflow",
+      "name": "Stack Overflow",
+      "category": "开发与云平台",
+      "icon": "help-circle",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "stackoverflow_stackoverflow_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "stackoverflow.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "stackoverflow_stackexchange_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "stackexchange.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "stackoverflow_sstatic_net_3",
+          "rule_type": "domain_suffix",
+          "pattern": "sstatic.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "stackoverflow_serverfault_com_4",
+          "rule_type": "domain_suffix",
+          "pattern": "serverfault.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "stackoverflow_superuser_com_5",
+          "rule_type": "domain_suffix",
+          "pattern": "superuser.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_vercel",
+      "name": "Vercel",
+      "category": "开发与云平台",
+      "icon": "triangle",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "vercel_vercel_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "vercel.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "vercel_vercel_app_2",
+          "rule_type": "domain_suffix",
+          "pattern": "vercel.app",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "vercel_vercel_insights_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "vercel-insights.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_netlify",
+      "name": "Netlify",
+      "category": "开发与云平台",
+      "icon": "cloud",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "netlify_netlify_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "netlify.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "netlify_netlify_app_2",
+          "rule_type": "domain_suffix",
+          "pattern": "netlify.app",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_cloudflare",
+      "name": "Cloudflare",
+      "category": "开发与云平台",
+      "icon": "cloud",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "cloudflare_cloudflare_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "cloudflare.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "cloudflare_dash_cloudflare_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "dash.cloudflare.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "cloudflare_pages_dev_3",
+          "rule_type": "domain_suffix",
+          "pattern": "pages.dev",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "cloudflare_workers_dev_4",
+          "rule_type": "domain_suffix",
+          "pattern": "workers.dev",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "cloudflare_r2_dev_5",
+          "rule_type": "domain_suffix",
+          "pattern": "r2.dev",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_aws",
+      "name": "AWS",
+      "category": "开发与云平台",
+      "icon": "server",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "aws_aws_amazon_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "aws.amazon.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "aws_amazonaws_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "amazonaws.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "aws_awsstatic_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "awsstatic.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_azure",
+      "name": "Microsoft Azure",
+      "category": "开发与云平台",
+      "icon": "cloud",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "azure_azure_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "azure.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "azure_azure_microsoft_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "azure.microsoft.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "azure_azurewebsites_net_3",
+          "rule_type": "domain_suffix",
+          "pattern": "azurewebsites.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "azure_azureedge_net_4",
+          "rule_type": "domain_suffix",
+          "pattern": "azureedge.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_digitalocean",
+      "name": "DigitalOcean",
+      "category": "开发与云平台",
+      "icon": "server",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "digitalocean_digitalocean_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "digitalocean.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "digitalocean_digitaloceanspaces_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "digitaloceanspaces.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_flyio",
+      "name": "Fly.io",
+      "category": "开发与云平台",
+      "icon": "cloud",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "flyio_fly_io_1",
+          "rule_type": "domain_suffix",
+          "pattern": "fly.io",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "flyio_fly_dev_2",
+          "rule_type": "domain_suffix",
+          "pattern": "fly.dev",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_supabase",
+      "name": "Supabase",
+      "category": "开发与云平台",
+      "icon": "database",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "supabase_supabase_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "supabase.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "supabase_supabase_co_2",
+          "rule_type": "domain_suffix",
+          "pattern": "supabase.co",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "supabase_supabase_io_3",
+          "rule_type": "domain_suffix",
+          "pattern": "supabase.io",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_neon",
+      "name": "Neon",
+      "category": "开发与云平台",
+      "icon": "database",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "neon_neon_tech_1",
+          "rule_type": "domain_suffix",
+          "pattern": "neon.tech",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_linear",
+      "name": "Linear",
+      "category": "开发与云平台",
+      "icon": "check-square",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "linear_linear_app_1",
+          "rule_type": "domain_suffix",
+          "pattern": "linear.app",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_jetbrains",
+      "name": "JetBrains",
+      "category": "开发与云平台",
+      "icon": "code",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "jetbrains_jetbrains_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "jetbrains.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "jetbrains_plugins_jetbrains_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "plugins.jetbrains.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "jetbrains_jb_gg_3",
+          "rule_type": "domain_suffix",
+          "pattern": "jb.gg",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_vscode_marketplace",
+      "name": "VS Code Marketplace",
+      "category": "开发与云平台",
+      "icon": "code",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "vscode_marketplace_marketplace_visualstudio_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "marketplace.visualstudio.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "vscode_marketplace_vscode_dev_2",
+          "rule_type": "domain_suffix",
+          "pattern": "vscode.dev",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "vscode_marketplace_vsassets_io_3",
+          "rule_type": "domain_suffix",
+          "pattern": "vsassets.io",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "vscode_marketplace_gallerycdn_vsassets_io_4",
+          "rule_type": "domain_suffix",
+          "pattern": "gallerycdn.vsassets.io",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_hackernews",
+      "name": "Hacker News",
+      "category": "开发与云平台",
+      "icon": "newspaper",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "hackernews_news_ycombinator_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "news.ycombinator.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "hackernews_ycombinator_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "ycombinator.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_sourceforge",
+      "name": "SourceForge",
+      "category": "开发与云平台",
+      "icon": "download",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "sourceforge_sourceforge_net_1",
+          "rule_type": "domain_suffix",
+          "pattern": "sourceforge.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "sourceforge_sf_net_2",
+          "rule_type": "domain_suffix",
+          "pattern": "sf.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_codepen",
+      "name": "CodePen",
+      "category": "开发与云平台",
+      "icon": "code",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "codepen_codepen_io_1",
+          "rule_type": "domain_suffix",
+          "pattern": "codepen.io",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "codepen_cdpn_io_2",
+          "rule_type": "domain_suffix",
+          "pattern": "cdpn.io",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_archive_org",
+      "name": "Archive.org",
+      "category": "开发与云平台",
+      "icon": "archive",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "archive_org_archive_org_1",
+          "rule_type": "domain_suffix",
+          "pattern": "archive.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "archive_org_openlibrary_org_2",
+          "rule_type": "domain_suffix",
+          "pattern": "openlibrary.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_duckduckgo",
+      "name": "DuckDuckGo",
+      "category": "开发与云平台",
+      "icon": "search",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "duckduckgo_duckduckgo_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "duckduckgo.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "duckduckgo_duck_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "duck.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_telegram",
+      "name": "Telegram",
+      "category": "社交通讯",
+      "icon": "telegram",
+      "default_enabled": true,
+      "rules": [
+        {
+          "id": "telegram_org",
+          "rule_type": "domain_suffix",
+          "pattern": "telegram.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "t_me",
+          "rule_type": "domain_suffix",
+          "pattern": "t.me",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "tdesktop_com",
+          "rule_type": "domain_suffix",
+          "pattern": "tdesktop.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "telegra_ph",
+          "rule_type": "domain_suffix",
+          "pattern": "telegra.ph",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "telesco_pe",
+          "rule_type": "domain_suffix",
+          "pattern": "telesco.pe",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "telegram_cidr_1",
+          "rule_type": "ip_cidr",
+          "pattern": "91.108.4.0/22",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "telegram_cidr_2",
+          "rule_type": "ip_cidr",
+          "pattern": "91.108.56.0/22",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "telegram_cidr_3",
+          "rule_type": "ip_cidr",
+          "pattern": "149.154.160.0/20",
           "action": "proxy",
           "enabled": true,
           "source": "preset"
@@ -225,9 +2296,9 @@
     {
       "id": "preset_discord",
       "name": "Discord",
-      "category": "social",
+      "category": "社交通讯",
       "icon": "discord",
-      "default_enabled": false,
+      "default_enabled": true,
       "rules": [
         {
           "id": "discord_com",
@@ -272,48 +2343,2017 @@
       ]
     },
     {
-      "id": "preset_telegram",
-      "name": "Telegram",
-      "category": "social",
-      "icon": "telegram",
+      "id": "preset_twitter",
+      "name": "X / Twitter",
+      "category": "社交通讯",
+      "icon": "message-circle",
       "default_enabled": false,
       "rules": [
         {
-          "id": "telegram_org",
+          "id": "twitter_x_com_1",
           "rule_type": "domain_suffix",
-          "pattern": "telegram.org",
+          "pattern": "x.com",
           "action": "proxy",
           "enabled": true,
           "source": "preset"
         },
         {
-          "id": "t_me",
+          "id": "twitter_twitter_com_2",
           "rule_type": "domain_suffix",
-          "pattern": "t.me",
+          "pattern": "twitter.com",
           "action": "proxy",
           "enabled": true,
           "source": "preset"
         },
         {
-          "id": "telegram_cidr_1",
-          "rule_type": "ip_cidr",
-          "pattern": "91.108.4.0/22",
+          "id": "twitter_twimg_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "twimg.com",
           "action": "proxy",
           "enabled": true,
           "source": "preset"
         },
         {
-          "id": "telegram_cidr_2",
-          "rule_type": "ip_cidr",
-          "pattern": "91.108.56.0/22",
+          "id": "twitter_t_co_4",
+          "rule_type": "domain_suffix",
+          "pattern": "t.co",
           "action": "proxy",
           "enabled": true,
           "source": "preset"
         },
         {
-          "id": "telegram_cidr_3",
-          "rule_type": "ip_cidr",
-          "pattern": "149.154.160.0/20",
+          "id": "twitter_tweetdeck_com_5",
+          "rule_type": "domain_suffix",
+          "pattern": "tweetdeck.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_instagram",
+      "name": "Instagram",
+      "category": "社交通讯",
+      "icon": "camera",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "instagram_instagram_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "instagram.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "instagram_cdninstagram_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "cdninstagram.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "instagram_ig_me_3",
+          "rule_type": "domain_suffix",
+          "pattern": "ig.me",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_facebook",
+      "name": "Facebook / Meta",
+      "category": "社交通讯",
+      "icon": "users",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "facebook_facebook_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "facebook.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "facebook_fb_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "fb.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "facebook_fbcdn_net_3",
+          "rule_type": "domain_suffix",
+          "pattern": "fbcdn.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "facebook_messenger_com_4",
+          "rule_type": "domain_suffix",
+          "pattern": "messenger.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "facebook_meta_com_5",
+          "rule_type": "domain_suffix",
+          "pattern": "meta.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_threads",
+      "name": "Threads",
+      "category": "社交通讯",
+      "icon": "at-sign",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "threads_threads_net_1",
+          "rule_type": "domain_suffix",
+          "pattern": "threads.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "threads_threads_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "threads.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_whatsapp",
+      "name": "WhatsApp",
+      "category": "社交通讯",
+      "icon": "message-circle",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "whatsapp_whatsapp_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "whatsapp.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "whatsapp_whatsapp_net_2",
+          "rule_type": "domain_suffix",
+          "pattern": "whatsapp.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "whatsapp_wa_me_3",
+          "rule_type": "domain_suffix",
+          "pattern": "wa.me",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_signal",
+      "name": "Signal",
+      "category": "社交通讯",
+      "icon": "lock",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "signal_signal_org_1",
+          "rule_type": "domain_suffix",
+          "pattern": "signal.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "signal_whispersystems_org_2",
+          "rule_type": "domain_suffix",
+          "pattern": "whispersystems.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_line",
+      "name": "LINE",
+      "category": "社交通讯",
+      "icon": "message-circle",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "line_line_me_1",
+          "rule_type": "domain_suffix",
+          "pattern": "line.me",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "line_line_scdn_net_2",
+          "rule_type": "domain_suffix",
+          "pattern": "line-scdn.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "line_line_apps_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "line-apps.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "line_naver_jp_4",
+          "rule_type": "domain_suffix",
+          "pattern": "naver.jp",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_reddit",
+      "name": "Reddit",
+      "category": "社交通讯",
+      "icon": "message-square",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "reddit_reddit_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "reddit.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "reddit_redd_it_2",
+          "rule_type": "domain_suffix",
+          "pattern": "redd.it",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "reddit_redditmedia_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "redditmedia.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "reddit_redditstatic_com_4",
+          "rule_type": "domain_suffix",
+          "pattern": "redditstatic.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_quora",
+      "name": "Quora",
+      "category": "社交通讯",
+      "icon": "help-circle",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "quora_quora_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "quora.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "quora_quoracdn_net_2",
+          "rule_type": "domain_suffix",
+          "pattern": "quoracdn.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_pinterest",
+      "name": "Pinterest",
+      "category": "社交通讯",
+      "icon": "pin",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "pinterest_pinterest_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "pinterest.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "pinterest_pinimg_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "pinimg.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "pinterest_pin_it_3",
+          "rule_type": "domain_suffix",
+          "pattern": "pin.it",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_mastodon",
+      "name": "Mastodon",
+      "category": "社交通讯",
+      "icon": "globe",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "mastodon_mastodon_social_1",
+          "rule_type": "domain_suffix",
+          "pattern": "mastodon.social",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "mastodon_mastodon_online_2",
+          "rule_type": "domain_suffix",
+          "pattern": "mastodon.online",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "mastodon_joinmastodon_org_3",
+          "rule_type": "domain_suffix",
+          "pattern": "joinmastodon.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_bluesky",
+      "name": "Bluesky",
+      "category": "社交通讯",
+      "icon": "cloud",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "bluesky_bsky_app_1",
+          "rule_type": "domain_suffix",
+          "pattern": "bsky.app",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "bluesky_bsky_social_2",
+          "rule_type": "domain_suffix",
+          "pattern": "bsky.social",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "bluesky_bsky_network_3",
+          "rule_type": "domain_suffix",
+          "pattern": "bsky.network",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_linkedin",
+      "name": "LinkedIn",
+      "category": "社交通讯",
+      "icon": "briefcase",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "linkedin_linkedin_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "linkedin.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "linkedin_licdn_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "licdn.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_tumblr",
+      "name": "Tumblr",
+      "category": "社交通讯",
+      "icon": "book",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "tumblr_tumblr_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "tumblr.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "tumblr_tmblr_co_2",
+          "rule_type": "domain_suffix",
+          "pattern": "tmblr.co",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_snapchat",
+      "name": "Snapchat",
+      "category": "社交通讯",
+      "icon": "camera",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "snapchat_snapchat_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "snapchat.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "snapchat_sc_cdn_net_2",
+          "rule_type": "domain_suffix",
+          "pattern": "sc-cdn.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "snapchat_snap_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "snap.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_netflix",
+      "name": "Netflix",
+      "category": "影音与流媒体",
+      "icon": "tv",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "netflix_netflix_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "netflix.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "netflix_netflix_net_2",
+          "rule_type": "domain_suffix",
+          "pattern": "netflix.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "netflix_nflxvideo_net_3",
+          "rule_type": "domain_suffix",
+          "pattern": "nflxvideo.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "netflix_nflximg_net_4",
+          "rule_type": "domain_suffix",
+          "pattern": "nflximg.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "netflix_nflxso_net_5",
+          "rule_type": "domain_suffix",
+          "pattern": "nflxso.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "netflix_nflxext_com_6",
+          "rule_type": "domain_suffix",
+          "pattern": "nflxext.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_disney",
+      "name": "Disney+",
+      "category": "影音与流媒体",
+      "icon": "tv",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "disney_disneyplus_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "disneyplus.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "disney_disney_plus_net_2",
+          "rule_type": "domain_suffix",
+          "pattern": "disney-plus.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "disney_bamgrid_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "bamgrid.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "disney_dssott_com_4",
+          "rule_type": "domain_suffix",
+          "pattern": "dssott.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_spotify",
+      "name": "Spotify",
+      "category": "影音与流媒体",
+      "icon": "music",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "spotify_spotify_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "spotify.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "spotify_scdn_co_2",
+          "rule_type": "domain_suffix",
+          "pattern": "scdn.co",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "spotify_spoti_fi_3",
+          "rule_type": "domain_suffix",
+          "pattern": "spoti.fi",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "spotify_spotifycdn_com_4",
+          "rule_type": "domain_suffix",
+          "pattern": "spotifycdn.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_twitch",
+      "name": "Twitch",
+      "category": "影音与流媒体",
+      "icon": "video",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "twitch_twitch_tv_1",
+          "rule_type": "domain_suffix",
+          "pattern": "twitch.tv",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "twitch_ttvnw_net_2",
+          "rule_type": "domain_suffix",
+          "pattern": "ttvnw.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "twitch_jtvnw_net_3",
+          "rule_type": "domain_suffix",
+          "pattern": "jtvnw.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "twitch_ext_twitch_tv_4",
+          "rule_type": "domain_suffix",
+          "pattern": "ext-twitch.tv",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_vimeo",
+      "name": "Vimeo",
+      "category": "影音与流媒体",
+      "icon": "video",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "vimeo_vimeo_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "vimeo.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "vimeo_vimeocdn_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "vimeocdn.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_soundcloud",
+      "name": "SoundCloud",
+      "category": "影音与流媒体",
+      "icon": "music",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "soundcloud_soundcloud_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "soundcloud.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "soundcloud_sndcdn_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "sndcdn.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_max",
+      "name": "Max / HBO",
+      "category": "影音与流媒体",
+      "icon": "tv",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "max_max_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "max.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "max_hbomax_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "hbomax.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "max_hbo_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "hbo.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "max_hbomaxcdn_com_4",
+          "rule_type": "domain_suffix",
+          "pattern": "hbomaxcdn.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_prime_video",
+      "name": "Amazon Prime Video",
+      "category": "影音与流媒体",
+      "icon": "tv",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "prime_video_primevideo_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "primevideo.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "prime_video_aiv_cdn_net_2",
+          "rule_type": "domain_suffix",
+          "pattern": "aiv-cdn.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "prime_video_aiv_delivery_net_3",
+          "rule_type": "domain_suffix",
+          "pattern": "aiv-delivery.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_crunchyroll",
+      "name": "Crunchyroll",
+      "category": "影音与流媒体",
+      "icon": "tv",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "crunchyroll_crunchyroll_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "crunchyroll.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "crunchyroll_vrv_co_2",
+          "rule_type": "domain_suffix",
+          "pattern": "vrv.co",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_pixiv",
+      "name": "Pixiv",
+      "category": "影音与流媒体",
+      "icon": "image",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "pixiv_pixiv_net_1",
+          "rule_type": "domain_suffix",
+          "pattern": "pixiv.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "pixiv_pximg_net_2",
+          "rule_type": "domain_suffix",
+          "pattern": "pximg.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "pixiv_pixiv_org_3",
+          "rule_type": "domain_suffix",
+          "pattern": "pixiv.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "pixiv_fanbox_cc_4",
+          "rule_type": "domain_suffix",
+          "pattern": "fanbox.cc",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_niconico",
+      "name": "NicoNico",
+      "category": "影音与流媒体",
+      "icon": "video",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "niconico_nicovideo_jp_1",
+          "rule_type": "domain_suffix",
+          "pattern": "nicovideo.jp",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "niconico_nimg_jp_2",
+          "rule_type": "domain_suffix",
+          "pattern": "nimg.jp",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "niconico_nico_ms_3",
+          "rule_type": "domain_suffix",
+          "pattern": "nico.ms",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_tiktok",
+      "name": "TikTok",
+      "category": "影音与流媒体",
+      "icon": "video",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "tiktok_tiktok_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "tiktok.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "tiktok_tiktokv_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "tiktokv.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "tiktok_tiktokcdn_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "tiktokcdn.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "tiktok_musical_ly_4",
+          "rule_type": "domain_suffix",
+          "pattern": "musical.ly",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_apple_tv",
+      "name": "Apple TV+ / 海外 Apple",
+      "category": "影音与流媒体",
+      "icon": "tv",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "apple_tv_tv_apple_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "tv.apple.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "apple_tv_music_apple_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "music.apple.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "apple_tv_podcasts_apple_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "podcasts.apple.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "apple_tv_books_apple_com_4",
+          "rule_type": "domain_suffix",
+          "pattern": "books.apple.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "apple_tv_news_apple_com_5",
+          "rule_type": "domain_suffix",
+          "pattern": "news.apple.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_bandcamp",
+      "name": "Bandcamp",
+      "category": "影音与流媒体",
+      "icon": "music",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "bandcamp_bandcamp_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "bandcamp.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "bandcamp_bcbits_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "bcbits.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_notion",
+      "name": "Notion",
+      "category": "设计与生产力",
+      "icon": "file-text",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "notion_notion_so_1",
+          "rule_type": "domain_suffix",
+          "pattern": "notion.so",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "notion_notion_site_2",
+          "rule_type": "domain_suffix",
+          "pattern": "notion.site",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "notion_notion_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "notion.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "notion_notion_static_com_4",
+          "rule_type": "domain_suffix",
+          "pattern": "notion-static.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_figma",
+      "name": "Figma",
+      "category": "设计与生产力",
+      "icon": "pen-tool",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "figma_figma_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "figma.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "figma_figma_site_2",
+          "rule_type": "domain_suffix",
+          "pattern": "figma.site",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_slack",
+      "name": "Slack",
+      "category": "设计与生产力",
+      "icon": "hash",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "slack_slack_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "slack.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "slack_slack_edge_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "slack-edge.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "slack_slack_imgs_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "slack-imgs.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "slack_slack_redir_net_4",
+          "rule_type": "domain_suffix",
+          "pattern": "slack-redir.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_miro",
+      "name": "Miro",
+      "category": "设计与生产力",
+      "icon": "layout",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "miro_miro_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "miro.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "miro_mirostatic_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "mirostatic.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_trello",
+      "name": "Trello",
+      "category": "设计与生产力",
+      "icon": "columns",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "trello_trello_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "trello.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "trello_trellocdn_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "trellocdn.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_asana",
+      "name": "Asana",
+      "category": "设计与生产力",
+      "icon": "check-circle",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "asana_asana_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "asana.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_airtable",
+      "name": "Airtable",
+      "category": "设计与生产力",
+      "icon": "table",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "airtable_airtable_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "airtable.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "airtable_airtableusercontent_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "airtableusercontent.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_dropbox",
+      "name": "Dropbox",
+      "category": "设计与生产力",
+      "icon": "hard-drive",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "dropbox_dropbox_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "dropbox.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "dropbox_dropboxusercontent_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "dropboxusercontent.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "dropbox_dropboxstatic_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "dropboxstatic.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "dropbox_db_tt_4",
+          "rule_type": "domain_suffix",
+          "pattern": "db.tt",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_onedrive",
+      "name": "OneDrive",
+      "category": "设计与生产力",
+      "icon": "cloud",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "onedrive_onedrive_live_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "onedrive.live.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "onedrive_1drv_ms_2",
+          "rule_type": "domain_suffix",
+          "pattern": "1drv.ms",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "onedrive_onedrive_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "onedrive.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "onedrive_sharepoint_com_4",
+          "rule_type": "domain_suffix",
+          "pattern": "sharepoint.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_obsidian",
+      "name": "Obsidian Sync",
+      "category": "设计与生产力",
+      "icon": "book-open",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "obsidian_obsidian_md_1",
+          "rule_type": "domain_suffix",
+          "pattern": "obsidian.md",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_evernote",
+      "name": "Evernote",
+      "category": "设计与生产力",
+      "icon": "file-text",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "evernote_evernote_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "evernote.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_canva",
+      "name": "Canva",
+      "category": "设计与生产力",
+      "icon": "palette",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "canva_canva_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "canva.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "canva_canva_site_2",
+          "rule_type": "domain_suffix",
+          "pattern": "canva.site",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_dribbble",
+      "name": "Dribbble",
+      "category": "设计与生产力",
+      "icon": "palette",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "dribbble_dribbble_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "dribbble.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_behance",
+      "name": "Behance",
+      "category": "设计与生产力",
+      "icon": "palette",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "behance_behance_net_1",
+          "rule_type": "domain_suffix",
+          "pattern": "behance.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_medium",
+      "name": "Medium",
+      "category": "设计与生产力",
+      "icon": "book-open",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "medium_medium_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "medium.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "medium_miro_medium_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "miro.medium.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_substack",
+      "name": "Substack",
+      "category": "设计与生产力",
+      "icon": "mail",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "substack_substack_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "substack.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "substack_substackcdn_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "substackcdn.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_grammarly",
+      "name": "Grammarly",
+      "category": "设计与生产力",
+      "icon": "edit",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "grammarly_grammarly_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "grammarly.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "grammarly_grammarly_io_2",
+          "rule_type": "domain_suffix",
+          "pattern": "grammarly.io",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_deepl",
+      "name": "DeepL",
+      "category": "设计与生产力",
+      "icon": "languages",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "deepl_deepl_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "deepl.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_zoom",
+      "name": "Zoom",
+      "category": "设计与生产力",
+      "icon": "video",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "zoom_zoom_us_1",
+          "rule_type": "domain_suffix",
+          "pattern": "zoom.us",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "zoom_zoom_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "zoom.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "zoom_zoomcdn_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "zoomcdn.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_loom",
+      "name": "Loom",
+      "category": "设计与生产力",
+      "icon": "video",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "loom_loom_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "loom.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_wikipedia",
+      "name": "Wikipedia / Wikimedia",
+      "category": "学术与资讯",
+      "icon": "book-open",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "wikipedia_wikipedia_org_1",
+          "rule_type": "domain_suffix",
+          "pattern": "wikipedia.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "wikipedia_wikimedia_org_2",
+          "rule_type": "domain_suffix",
+          "pattern": "wikimedia.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "wikipedia_wiktionary_org_3",
+          "rule_type": "domain_suffix",
+          "pattern": "wiktionary.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "wikipedia_wikidata_org_4",
+          "rule_type": "domain_suffix",
+          "pattern": "wikidata.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "wikipedia_wikisource_org_5",
+          "rule_type": "domain_suffix",
+          "pattern": "wikisource.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_arxiv",
+      "name": "arXiv",
+      "category": "学术与资讯",
+      "icon": "file-text",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "arxiv_arxiv_org_1",
+          "rule_type": "domain_suffix",
+          "pattern": "arxiv.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "arxiv_export_arxiv_org_2",
+          "rule_type": "domain_suffix",
+          "pattern": "export.arxiv.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_google_scholar",
+      "name": "Google Scholar",
+      "category": "学术与资讯",
+      "icon": "graduation-cap",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "google_scholar_scholar_google_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "scholar.google.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_scholar_scholar_google_com_hk_2",
+          "rule_type": "domain_suffix",
+          "pattern": "scholar.google.com.hk",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "google_scholar_scholar_googleusercontent_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "scholar.googleusercontent.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_researchgate",
+      "name": "ResearchGate",
+      "category": "学术与资讯",
+      "icon": "graduation-cap",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "researchgate_researchgate_net_1",
+          "rule_type": "domain_suffix",
+          "pattern": "researchgate.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "researchgate_rgstatic_net_2",
+          "rule_type": "domain_suffix",
+          "pattern": "rgstatic.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_semantic_scholar",
+      "name": "Semantic Scholar",
+      "category": "学术与资讯",
+      "icon": "graduation-cap",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "semantic_scholar_semanticscholar_org_1",
+          "rule_type": "domain_suffix",
+          "pattern": "semanticscholar.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_ieee",
+      "name": "IEEE Xplore",
+      "category": "学术与资讯",
+      "icon": "book",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "ieee_ieee_org_1",
+          "rule_type": "domain_suffix",
+          "pattern": "ieee.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "ieee_ieeexplore_ieee_org_2",
+          "rule_type": "domain_suffix",
+          "pattern": "ieeexplore.ieee.org",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_nature",
+      "name": "Nature / Springer",
+      "category": "学术与资讯",
+      "icon": "book",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "nature_nature_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "nature.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "nature_springer_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "springer.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "nature_springernature_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "springernature.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "nature_link_springer_com_4",
+          "rule_type": "domain_suffix",
+          "pattern": "link.springer.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_bbc",
+      "name": "BBC",
+      "category": "学术与资讯",
+      "icon": "newspaper",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "bbc_bbc_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "bbc.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "bbc_bbc_co_uk_2",
+          "rule_type": "domain_suffix",
+          "pattern": "bbc.co.uk",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "bbc_bbci_co_uk_3",
+          "rule_type": "domain_suffix",
+          "pattern": "bbci.co.uk",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_nytimes",
+      "name": "New York Times",
+      "category": "学术与资讯",
+      "icon": "newspaper",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "nytimes_nytimes_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "nytimes.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "nytimes_nyt_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "nyt.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "nytimes_nytco_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "nytco.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "nytimes_nytimg_com_4",
+          "rule_type": "domain_suffix",
+          "pattern": "nytimg.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_bloomberg",
+      "name": "Bloomberg",
+      "category": "学术与资讯",
+      "icon": "newspaper",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "bloomberg_bloomberg_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "bloomberg.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "bloomberg_bwbx_io_2",
+          "rule_type": "domain_suffix",
+          "pattern": "bwbx.io",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "bloomberg_bloomberg_net_3",
+          "rule_type": "domain_suffix",
+          "pattern": "bloomberg.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_reuters",
+      "name": "Reuters",
+      "category": "学术与资讯",
+      "icon": "newspaper",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "reuters_reuters_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "reuters.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "reuters_reutersmedia_net_2",
+          "rule_type": "domain_suffix",
+          "pattern": "reutersmedia.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_economist",
+      "name": "The Economist",
+      "category": "学术与资讯",
+      "icon": "newspaper",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "economist_economist_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "economist.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_ft",
+      "name": "Financial Times",
+      "category": "学术与资讯",
+      "icon": "newspaper",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "ft_ft_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "ft.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "ft_ftchinese_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "ftchinese.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_wsj",
+      "name": "WSJ",
+      "category": "学术与资讯",
+      "icon": "newspaper",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "wsj_wsj_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "wsj.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "wsj_wsj_net_2",
+          "rule_type": "domain_suffix",
+          "pattern": "wsj.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "wsj_dowjones_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "dowjones.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_techcrunch",
+      "name": "TechCrunch",
+      "category": "学术与资讯",
+      "icon": "newspaper",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "techcrunch_techcrunch_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "techcrunch.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_theverge",
+      "name": "The Verge",
+      "category": "学术与资讯",
+      "icon": "newspaper",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "theverge_theverge_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "theverge.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "theverge_vox_cdn_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "vox-cdn.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_wired",
+      "name": "Wired",
+      "category": "学术与资讯",
+      "icon": "newspaper",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "wired_wired_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "wired.com",
           "action": "proxy",
           "enabled": true,
           "source": "preset"
@@ -322,10 +4362,10 @@
     },
     {
       "id": "preset_steam",
-      "name": "Steam",
-      "category": "gaming",
+      "name": "Steam 商店与社区",
+      "category": "游戏平台",
       "icon": "steam",
-      "default_enabled": false,
+      "default_enabled": true,
       "rules": [
         {
           "id": "steamcommunity_com",
@@ -355,6 +4395,643 @@
           "id": "steamcontent_com",
           "rule_type": "domain_suffix",
           "pattern": "steamcontent.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "steamgames_com",
+          "rule_type": "domain_suffix",
+          "pattern": "steamgames.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_epic",
+      "name": "Epic Games",
+      "category": "游戏平台",
+      "icon": "gamepad-2",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "epic_epicgames_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "epicgames.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "epic_unrealengine_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "unrealengine.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "epic_epicgames_dev_3",
+          "rule_type": "domain_suffix",
+          "pattern": "epicgames.dev",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_battlenet",
+      "name": "Battle.net / Blizzard",
+      "category": "游戏平台",
+      "icon": "gamepad-2",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "battlenet_battle_net_1",
+          "rule_type": "domain_suffix",
+          "pattern": "battle.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "battlenet_blizzard_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "blizzard.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "battlenet_blz_contentstack_assets_akamaized_net_3",
+          "rule_type": "domain_suffix",
+          "pattern": "blz-contentstack-assets.akamaized.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_psn",
+      "name": "PlayStation Network",
+      "category": "游戏平台",
+      "icon": "gamepad-2",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "psn_playstation_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "playstation.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "psn_playstation_net_2",
+          "rule_type": "domain_suffix",
+          "pattern": "playstation.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "psn_sonyentertainmentnetwork_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "sonyentertainmentnetwork.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_xbox",
+      "name": "Xbox Live",
+      "category": "游戏平台",
+      "icon": "gamepad-2",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "xbox_xbox_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "xbox.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "xbox_xboxlive_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "xboxlive.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "xbox_xboxservices_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "xboxservices.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_nintendo",
+      "name": "Nintendo eShop",
+      "category": "游戏平台",
+      "icon": "gamepad-2",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "nintendo_nintendo_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "nintendo.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "nintendo_nintendo_net_2",
+          "rule_type": "domain_suffix",
+          "pattern": "nintendo.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "nintendo_nintendo_co_jp_3",
+          "rule_type": "domain_suffix",
+          "pattern": "nintendo.co.jp",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "nintendo_nintendo_eu_4",
+          "rule_type": "domain_suffix",
+          "pattern": "nintendo.eu",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_riot",
+      "name": "Riot Games",
+      "category": "游戏平台",
+      "icon": "gamepad-2",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "riot_riotgames_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "riotgames.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "riot_leagueoflegends_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "leagueoflegends.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "riot_playvalorant_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "playvalorant.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "riot_riotcdn_net_4",
+          "rule_type": "domain_suffix",
+          "pattern": "riotcdn.net",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_roblox",
+      "name": "Roblox",
+      "category": "游戏平台",
+      "icon": "gamepad-2",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "roblox_roblox_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "roblox.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "roblox_rbxcdn_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "rbxcdn.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_ea",
+      "name": "EA",
+      "category": "游戏平台",
+      "icon": "gamepad-2",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "ea_ea_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "ea.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "ea_origin_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "origin.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_ubisoft",
+      "name": "Ubisoft",
+      "category": "游戏平台",
+      "icon": "gamepad-2",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "ubisoft_ubisoft_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "ubisoft.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "ubisoft_ubi_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "ubi.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_stripe",
+      "name": "Stripe",
+      "category": "跨境与金融",
+      "icon": "credit-card",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "stripe_stripe_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "stripe.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "stripe_stripe_network_2",
+          "rule_type": "domain_suffix",
+          "pattern": "stripe.network",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "stripe_stripecdn_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "stripecdn.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_paypal",
+      "name": "PayPal",
+      "category": "跨境与金融",
+      "icon": "credit-card",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "paypal_paypal_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "paypal.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "paypal_paypalobjects_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "paypalobjects.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "paypal_paypal_me_3",
+          "rule_type": "domain_suffix",
+          "pattern": "paypal.me",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_wise",
+      "name": "Wise",
+      "category": "跨境与金融",
+      "icon": "landmark",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "wise_wise_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "wise.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "wise_transferwise_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "transferwise.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_tradingview",
+      "name": "TradingView",
+      "category": "跨境与金融",
+      "icon": "trending-up",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "tradingview_tradingview_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "tradingview.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_coinmarketcap",
+      "name": "CoinMarketCap",
+      "category": "跨境与金融",
+      "icon": "coins",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "coinmarketcap_coinmarketcap_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "coinmarketcap.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_coingecko",
+      "name": "CoinGecko",
+      "category": "跨境与金融",
+      "icon": "coins",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "coingecko_coingecko_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "coingecko.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_binance",
+      "name": "Binance",
+      "category": "跨境与金融",
+      "icon": "coins",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "binance_binance_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "binance.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "binance_bnbstatic_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "bnbstatic.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "binance_binance_me_3",
+          "rule_type": "domain_suffix",
+          "pattern": "binance.me",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_coinbase",
+      "name": "Coinbase",
+      "category": "跨境与金融",
+      "icon": "coins",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "coinbase_coinbase_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "coinbase.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_okx",
+      "name": "OKX",
+      "category": "跨境与金融",
+      "icon": "coins",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "okx_okx_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "okx.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "okx_okex_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "okex.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_amazon",
+      "name": "Amazon 海外",
+      "category": "跨境与金融",
+      "icon": "shopping-bag",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "amazon_amazon_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "amazon.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "amazon_amazon_co_jp_2",
+          "rule_type": "domain_suffix",
+          "pattern": "amazon.co.jp",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "amazon_amazon_co_uk_3",
+          "rule_type": "domain_suffix",
+          "pattern": "amazon.co.uk",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "amazon_amazon_de_4",
+          "rule_type": "domain_suffix",
+          "pattern": "amazon.de",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "amazon_media_amazon_com_5",
+          "rule_type": "domain_suffix",
+          "pattern": "media-amazon.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "amazon_ssl_images_amazon_com_6",
+          "rule_type": "domain_suffix",
+          "pattern": "ssl-images-amazon.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_ebay",
+      "name": "eBay",
+      "category": "跨境与金融",
+      "icon": "shopping-bag",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "ebay_ebay_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "ebay.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "ebay_ebayimg_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "ebayimg.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "ebay_ebaystatic_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "ebaystatic.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        }
+      ]
+    },
+    {
+      "id": "preset_shopify",
+      "name": "Shopify",
+      "category": "跨境与金融",
+      "icon": "shopping-bag",
+      "default_enabled": false,
+      "rules": [
+        {
+          "id": "shopify_shopify_com_1",
+          "rule_type": "domain_suffix",
+          "pattern": "shopify.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "shopify_myshopify_com_2",
+          "rule_type": "domain_suffix",
+          "pattern": "myshopify.com",
+          "action": "proxy",
+          "enabled": true,
+          "source": "preset"
+        },
+        {
+          "id": "shopify_shopifycdn_com_3",
+          "rule_type": "domain_suffix",
+          "pattern": "shopifycdn.com",
           "action": "proxy",
           "enabled": true,
           "source": "preset"

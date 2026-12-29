@@ -548,6 +548,357 @@ pub fn compile_pac(input: &PacCompileInput) -> String {
     out
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PacPreviewRule {
+    pub group_name: String,
+    pub rule_type: RuleType,
+    pub pattern: String,
+    pub action: RuleAction,
+    pub target_directive: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PacPreviewStage {
+    pub id: String,
+    pub order: usize,
+    pub title: String,
+    pub description: String,
+    pub action_summary: String,
+    pub rules: Vec<PacPreviewRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PacStructuredPreview {
+    pub proxy_mode: ProxyMode,
+    pub diagnostic_mode: Option<DiscoveryMode>,
+    pub default_directive: String,
+    pub fallback_directive: String,
+    pub total_rules: usize,
+    pub stages: Vec<PacPreviewStage>,
+}
+
+fn lan_bypass_stage(order: usize) -> PacPreviewStage {
+    PacPreviewStage {
+        id: "lan_bypass".to_string(),
+        order,
+        title: "局域网与回环直连".to_string(),
+        description: "本机回环、单标签主机名、.local 及私网 IPv4/IPv6 段始终直连，零 DNS 阻塞。"
+            .to_string(),
+        action_summary: "DIRECT".to_string(),
+        rules: vec![
+            PacPreviewRule {
+                group_name: "内置系统保护".to_string(),
+                rule_type: RuleType::DomainSuffix,
+                pattern: "localhost / *.local".to_string(),
+                action: RuleAction::Direct,
+                target_directive: "DIRECT".to_string(),
+            },
+            PacPreviewRule {
+                group_name: "内置系统保护".to_string(),
+                rule_type: RuleType::IpCidr,
+                pattern: "127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16".to_string(),
+                action: RuleAction::Direct,
+                target_directive: "DIRECT".to_string(),
+            },
+            PacPreviewRule {
+                group_name: "内置系统保护".to_string(),
+                rule_type: RuleType::IpCidr,
+                pattern: "::1, fc00::/7, fe80::/10".to_string(),
+                action: RuleAction::Direct,
+                target_directive: "DIRECT".to_string(),
+            },
+        ],
+    }
+}
+
+pub fn build_structured_preview(input: &PacCompileInput) -> PacStructuredPreview {
+    let default_directive = input.default_target.to_pac_directive();
+    let diagnostic_mode = input.diagnostic.as_ref().map(|d| d.mode);
+
+    // Diagnostic FullDirect mode
+    if let Some(diag) = &input.diagnostic {
+        if diag.mode == DiscoveryMode::FullDirect {
+            let obs = diag.observer_directive();
+            return PacStructuredPreview {
+                proxy_mode: input.proxy_mode,
+                diagnostic_mode,
+                default_directive,
+                fallback_directive: obs.clone(),
+                total_rules: 0,
+                stages: vec![
+                    lan_bypass_stage(1),
+                    PacPreviewStage {
+                        id: "fallback".to_string(),
+                        order: 2,
+                        title: "全量发现观察兜底".to_string(),
+                        description: "全量发现模式下绕过现有白名单，将全部外网连接送入本地观察端口。"
+                            .to_string(),
+                        action_summary: obs,
+                        rules: Vec::new(),
+                    },
+                ],
+            };
+        }
+    }
+
+    // Normal Direct mode
+    if input.diagnostic.is_none() && input.proxy_mode == ProxyMode::Direct {
+        return PacStructuredPreview {
+            proxy_mode: input.proxy_mode,
+            diagnostic_mode: None,
+            default_directive,
+            fallback_directive: "DIRECT".to_string(),
+            total_rules: 0,
+            stages: vec![PacPreviewStage {
+                id: "fallback".to_string(),
+                order: 1,
+                title: "直连暂停模式".to_string(),
+                description: "当前处于直连暂停模式，所有请求均直接放行，不经过代理。".to_string(),
+                action_summary: "DIRECT".to_string(),
+                rules: Vec::new(),
+            }],
+        };
+    }
+
+    // Normal Global mode
+    if input.diagnostic.is_none() && input.proxy_mode == ProxyMode::Global {
+        return PacStructuredPreview {
+            proxy_mode: input.proxy_mode,
+            diagnostic_mode: None,
+            default_directive: default_directive.clone(),
+            fallback_directive: default_directive.clone(),
+            total_rules: 0,
+            stages: vec![
+                lan_bypass_stage(1),
+                PacPreviewStage {
+                    id: "fallback".to_string(),
+                    order: 2,
+                    title: "全局代理兜底".to_string(),
+                    description: "除局域网与回环地址外，其余全部流量统一转发至默认代理出口。"
+                        .to_string(),
+                    action_summary: default_directive,
+                    rules: Vec::new(),
+                },
+            ],
+        };
+    }
+
+    // Whitelist mode OR Diagnostic Incremental mode
+    let mut direct_exact: Vec<PacPreviewRule> = Vec::new();
+    let mut seen_direct_exact = HashSet::new();
+    let mut direct_suffix: Vec<PacPreviewRule> = Vec::new();
+    let mut direct_cidrs: Vec<(IpNet, PacPreviewRule)> = Vec::new();
+    let mut direct_urls: Vec<PacPreviewRule> = Vec::new();
+
+    let mut proxy_exact: Vec<PacPreviewRule> = Vec::new();
+    let mut seen_proxy_exact = HashSet::new();
+    let mut proxy_suffix: Vec<PacPreviewRule> = Vec::new();
+    let mut proxy_cidrs: Vec<(IpNet, PacPreviewRule)> = Vec::new();
+    let mut proxy_urls: Vec<PacPreviewRule> = Vec::new();
+
+    for group in &input.groups {
+        if !group.enabled {
+            continue;
+        }
+        for rule in &group.rules {
+            if !rule.enabled {
+                continue;
+            }
+            let directive = resolve_rule_directive(input, group, rule);
+            match (rule.action, rule.rule_type) {
+                (RuleAction::Direct, RuleType::DomainExact) => {
+                    let domain = normalize_domain(&rule.pattern);
+                    if !domain.is_empty() && seen_direct_exact.insert(domain.clone()) {
+                        direct_exact.push(PacPreviewRule {
+                            group_name: group.name.clone(),
+                            rule_type: RuleType::DomainExact,
+                            pattern: domain,
+                            action: RuleAction::Direct,
+                            target_directive: "DIRECT".to_string(),
+                        });
+                    }
+                }
+                (RuleAction::Direct, RuleType::DomainSuffix) => {
+                    let suffix = normalize_domain(&rule.pattern);
+                    if !suffix.is_empty() {
+                        direct_suffix.push(PacPreviewRule {
+                            group_name: group.name.clone(),
+                            rule_type: RuleType::DomainSuffix,
+                            pattern: suffix,
+                            action: RuleAction::Direct,
+                            target_directive: "DIRECT".to_string(),
+                        });
+                    }
+                }
+                (RuleAction::Direct, RuleType::IpCidr) => {
+                    if let Some(net) = parse_ip_cidr(&rule.pattern) {
+                        direct_cidrs.push((
+                            net,
+                            PacPreviewRule {
+                                group_name: group.name.clone(),
+                                rule_type: RuleType::IpCidr,
+                                pattern: net.to_string(),
+                                action: RuleAction::Direct,
+                                target_directive: "DIRECT".to_string(),
+                            },
+                        ));
+                    }
+                }
+                (RuleAction::Direct, RuleType::UrlPattern) => {
+                    let trimmed = rule.pattern.trim();
+                    if !trimmed.is_empty()
+                        && Regex::new(&url_pattern_to_regex_source(trimmed)).is_ok()
+                    {
+                        direct_urls.push(PacPreviewRule {
+                            group_name: group.name.clone(),
+                            rule_type: RuleType::UrlPattern,
+                            pattern: trimmed.to_string(),
+                            action: RuleAction::Direct,
+                            target_directive: "DIRECT".to_string(),
+                        });
+                    }
+                }
+                (RuleAction::Proxy, RuleType::DomainExact) => {
+                    let domain = normalize_domain(&rule.pattern);
+                    if !domain.is_empty() && seen_proxy_exact.insert(domain.clone()) {
+                        proxy_exact.push(PacPreviewRule {
+                            group_name: group.name.clone(),
+                            rule_type: RuleType::DomainExact,
+                            pattern: domain,
+                            action: RuleAction::Proxy,
+                            target_directive: directive,
+                        });
+                    }
+                }
+                (RuleAction::Proxy, RuleType::DomainSuffix) => {
+                    let suffix = normalize_domain(&rule.pattern);
+                    if !suffix.is_empty() {
+                        proxy_suffix.push(PacPreviewRule {
+                            group_name: group.name.clone(),
+                            rule_type: RuleType::DomainSuffix,
+                            pattern: suffix,
+                            action: RuleAction::Proxy,
+                            target_directive: directive,
+                        });
+                    }
+                }
+                (RuleAction::Proxy, RuleType::IpCidr) => {
+                    if let Some(net) = parse_ip_cidr(&rule.pattern) {
+                        proxy_cidrs.push((
+                            net,
+                            PacPreviewRule {
+                                group_name: group.name.clone(),
+                                rule_type: RuleType::IpCidr,
+                                pattern: net.to_string(),
+                                action: RuleAction::Proxy,
+                                target_directive: directive,
+                            },
+                        ));
+                    }
+                }
+                (RuleAction::Proxy, RuleType::UrlPattern) => {
+                    let trimmed = rule.pattern.trim();
+                    if !trimmed.is_empty()
+                        && Regex::new(&url_pattern_to_regex_source(trimmed)).is_ok()
+                    {
+                        proxy_urls.push(PacPreviewRule {
+                            group_name: group.name.clone(),
+                            rule_type: RuleType::UrlPattern,
+                            pattern: trimmed.to_string(),
+                            action: RuleAction::Proxy,
+                            target_directive: directive,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    direct_suffix.sort_by(|a, b| {
+        b.pattern
+            .len()
+            .cmp(&a.pattern.len())
+            .then_with(|| a.pattern.cmp(&b.pattern))
+    });
+    proxy_suffix.sort_by(|a, b| {
+        b.pattern
+            .len()
+            .cmp(&a.pattern.len())
+            .then_with(|| a.pattern.cmp(&b.pattern))
+    });
+    direct_cidrs.sort_by(|a, b| {
+        b.0.prefix_len()
+            .cmp(&a.0.prefix_len())
+            .then_with(|| a.0.to_string().cmp(&b.0.to_string()))
+    });
+    proxy_cidrs.sort_by(|a, b| {
+        b.0.prefix_len()
+            .cmp(&a.0.prefix_len())
+            .then_with(|| a.0.to_string().cmp(&b.0.to_string()))
+    });
+
+    let mut direct_rules = Vec::new();
+    direct_rules.extend(direct_exact);
+    direct_rules.extend(direct_suffix);
+    direct_rules.extend(direct_cidrs.into_iter().map(|(_, r)| r));
+    direct_rules.extend(direct_urls);
+
+    let mut proxy_rules = Vec::new();
+    proxy_rules.extend(proxy_exact);
+    proxy_rules.extend(proxy_suffix);
+    proxy_rules.extend(proxy_cidrs.into_iter().map(|(_, r)| r));
+    proxy_rules.extend(proxy_urls);
+
+    let total_rules = direct_rules.len() + proxy_rules.len();
+    let fallback_directive = match &input.diagnostic {
+        Some(diag) if diag.mode == DiscoveryMode::Incremental => diag.observer_directive(),
+        _ => "DIRECT".to_string(),
+    };
+
+    let stages = vec![
+        lan_bypass_stage(1),
+        PacPreviewStage {
+            id: "direct_exceptions".to_string(),
+            order: 2,
+            title: "例外直连规则".to_string(),
+            description: "优先于代理规则评估（按 精确域名 → 最长后缀 → IP/CIDR → URL 模式 顺序），命中即强制直连。"
+                .to_string(),
+            action_summary: "DIRECT".to_string(),
+            rules: direct_rules,
+        },
+        PacPreviewStage {
+            id: "proxy_rules".to_string(),
+            order: 3,
+            title: "智能代理规则".to_string(),
+            description: "按 精确域名 → 最长后缀 → 字面 IP/CIDR → URL 模式 顺序匹配，命中后按分组/规则出口转发。"
+                .to_string(),
+            action_summary: default_directive.clone(),
+            rules: proxy_rules,
+        },
+        PacPreviewStage {
+            id: "fallback".to_string(),
+            order: 4,
+            title: "兜底策略".to_string(),
+            description: if input.diagnostic.is_some() {
+                "增量发现模式：未命中上述规则的请求将进入本地观察端口以发现遗漏域名。".to_string()
+            } else {
+                "白名单优先：未命中任何智能连接规则的流量一律直连放行。".to_string()
+            },
+            action_summary: fallback_directive.clone(),
+            rules: Vec::new(),
+        },
+    ];
+
+    PacStructuredPreview {
+        proxy_mode: input.proxy_mode,
+        diagnostic_mode,
+        default_directive,
+        fallback_directive,
+        total_rules,
+        stages,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -899,5 +1250,91 @@ mod tests {
         let eval = crate::pac::evaluator::evaluate_url(&input, "https://dup.example.com/");
         assert_eq!(eval.decision, "PROXY 127.0.0.1:17891");
         assert_eq!(eval.matched_rule.as_deref(), Some("r_first"));
+    }
+
+    #[test]
+    fn test_structured_preview_stage_ordering_and_rule_count() {
+        let mut targets = BTreeMap::new();
+        targets.insert("us_fixed".to_string(), us_target());
+
+        let input = PacCompileInput {
+            proxy_mode: ProxyMode::Whitelist,
+            default_target: default_target(),
+            targets,
+            groups: vec![AppGroup {
+                id: "grp_preview".to_string(),
+                name: "GitHub 研发".to_string(),
+                category: "开发与云平台".to_string(),
+                icon: None,
+                enabled: true,
+                is_preset: false,
+                target_id: None,
+                rules: vec![
+                    rule(
+                        "r_dir",
+                        RuleType::DomainExact,
+                        "mirror.github.com",
+                        RuleAction::Direct,
+                        None,
+                    ),
+                    rule(
+                        "r_exact",
+                        RuleType::DomainExact,
+                        "api.github.com",
+                        RuleAction::Proxy,
+                        Some("us_fixed"),
+                    ),
+                    rule(
+                        "r_suf_short",
+                        RuleType::DomainSuffix,
+                        "github.com",
+                        RuleAction::Proxy,
+                        None,
+                    ),
+                    rule(
+                        "r_suf_long",
+                        RuleType::DomainSuffix,
+                        "raw.githubusercontent.com",
+                        RuleAction::Proxy,
+                        None,
+                    ),
+                    rule(
+                        "r_cidr",
+                        RuleType::IpCidr,
+                        "140.82.112.0/20",
+                        RuleAction::Proxy,
+                        None,
+                    ),
+                ],
+            }],
+            diagnostic: None,
+        };
+
+        let preview = build_structured_preview(&input);
+        assert_eq!(preview.proxy_mode, ProxyMode::Whitelist);
+        assert_eq!(preview.total_rules, 5);
+        assert_eq!(preview.fallback_directive, "DIRECT");
+        assert_eq!(preview.stages.len(), 4);
+
+        let stage_ids: Vec<&str> = preview.stages.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            stage_ids,
+            vec!["lan_bypass", "direct_exceptions", "proxy_rules", "fallback"]
+        );
+
+        // Stage 2: direct exceptions
+        assert_eq!(preview.stages[1].rules.len(), 1);
+        assert_eq!(preview.stages[1].rules[0].pattern, "mirror.github.com");
+        assert_eq!(preview.stages[1].rules[0].group_name, "GitHub 研发");
+        assert_eq!(preview.stages[1].rules[0].target_directive, "DIRECT");
+
+        // Stage 3: proxy rules ordered exact -> longest suffix -> shorter suffix -> CIDR
+        let proxy_rules = &preview.stages[2].rules;
+        assert_eq!(proxy_rules.len(), 4);
+        assert_eq!(proxy_rules[0].pattern, "api.github.com");
+        assert_eq!(proxy_rules[0].target_directive, "PROXY 127.0.0.1:17891");
+        assert_eq!(proxy_rules[1].pattern, "raw.githubusercontent.com");
+        assert_eq!(proxy_rules[2].pattern, "github.com");
+        assert_eq!(proxy_rules[3].pattern, "140.82.112.0/20");
     }
 }

@@ -269,6 +269,9 @@ async fn handle_client(
     };
 
     let client_port = peer_addr.port();
+    // Kick off client process attribution immediately while the client TCP socket
+    // is guaranteed ESTABLISHED (before upstream dial can fail and close the connection).
+    let proc_task = tokio::task::spawn_blocking(move || lookup_process_by_local_port(client_port));
 
     match parsed {
         ParsedRequest::Connect { host, port } => {
@@ -277,7 +280,7 @@ async fn handle_client(
             match connect_res {
                 Ok(Ok(mut upstream)) => {
                     record_connection(&store, &host, port, true, None, false);
-                    spawn_process_attribution(Arc::clone(&store), host.clone(), port, client_port);
+                    spawn_attach_process(Arc::clone(&store), host.clone(), port, proc_task);
 
                     if client
                         .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -293,8 +296,8 @@ async fn handle_client(
                     let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
                 }
                 _ => {
-                    record_connection(&store, &host, port, true, None, true);
-                    spawn_process_attribution(Arc::clone(&store), host, port, client_port);
+                    let proc_name = await_process_name(proc_task).await;
+                    record_connection(&store, &host, port, true, proc_name, true);
                     let _ = client
                         .write_all(
                             b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -313,7 +316,7 @@ async fn handle_client(
             match connect_res {
                 Ok(Ok(mut upstream)) => {
                     record_connection(&store, &host, port, false, None, false);
-                    spawn_process_attribution(Arc::clone(&store), host.clone(), port, client_port);
+                    spawn_attach_process(Arc::clone(&store), host.clone(), port, proc_task);
 
                     if upstream.write_all(&rewritten_head).await.is_err() {
                         return;
@@ -324,8 +327,8 @@ async fn handle_client(
                     let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
                 }
                 _ => {
-                    record_connection(&store, &host, port, false, None, true);
-                    spawn_process_attribution(Arc::clone(&store), host, port, client_port);
+                    let proc_name = await_process_name(proc_task).await;
+                    record_connection(&store, &host, port, false, proc_name, true);
                     let _ = client
                         .write_all(
                             b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -337,12 +340,23 @@ async fn handle_client(
     }
 }
 
-fn spawn_process_attribution(store: CapturedStore, host: String, port: u16, client_port: u16) {
+async fn await_process_name(
+    proc_task: tokio::task::JoinHandle<Option<String>>,
+) -> Option<String> {
+    match tokio::time::timeout(Duration::from_millis(200), proc_task).await {
+        Ok(Ok(name)) => name,
+        _ => None,
+    }
+}
+
+fn spawn_attach_process(
+    store: CapturedStore,
+    host: String,
+    port: u16,
+    proc_task: tokio::task::JoinHandle<Option<String>>,
+) {
     tokio::spawn(async move {
-        let lookup = tokio::task::spawn_blocking(move || lookup_process_by_local_port(client_port));
-        if let Ok(Ok(Some(proc_name))) =
-            tokio::time::timeout(Duration::from_millis(250), lookup).await
-        {
+        if let Some(proc_name) = await_process_name(proc_task).await {
             attach_process_name(&store, &host, port, proc_name);
         }
     });

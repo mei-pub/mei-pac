@@ -7,7 +7,7 @@ pub use prober::{
     probe_candidates, probe_candidates_with_timeout, suggest_wildcard_merges, ProbeSuggestion,
     WildcardSuggestion,
 };
-pub use process::lookup_process_by_local_port;
+pub use process::{list_running_apps, lookup_process_by_local_port};
 
 use crate::model::DiscoveryMode;
 use serde::Serialize;
@@ -62,6 +62,7 @@ pub struct DiscoverySessionConfig {
     pub timeout: Duration,
     pub preferred_port: u16,
     pub connect_timeout: Duration,
+    pub target_app: Option<String>,
 }
 
 impl DiscoverySessionConfig {
@@ -71,14 +72,46 @@ impl DiscoverySessionConfig {
             timeout,
             preferred_port: DEFAULT_OBSERVER_PORT,
             connect_timeout: Duration::from_secs(3),
+            target_app: None,
         }
     }
+}
+
+fn normalize_target_app(target_app: Option<String>) -> Option<String> {
+    target_app.and_then(|raw| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    })
+}
+
+pub(crate) fn filter_captured_by_app(
+    captured: Vec<CapturedConn>,
+    target_app: Option<&str>,
+) -> Vec<CapturedConn> {
+    let Some(filter) = target_app.map(str::trim).filter(|s| !s.is_empty()) else {
+        return captured;
+    };
+    let needle = filter.to_ascii_lowercase();
+    captured
+        .into_iter()
+        .filter(|conn| {
+            conn.process_name
+                .as_deref()
+                .map(|name| name.to_ascii_lowercase().contains(&needle))
+                .unwrap_or(false)
+        })
+        .collect()
 }
 
 pub struct DiscoverySession;
 
 pub struct DiscoverySessionHandle {
     mode: DiscoveryMode,
+    target_app: Option<String>,
     started_at_ms: u64,
     timeout: Duration,
     observer: Option<ObserverHandle>,
@@ -89,6 +122,10 @@ pub struct DiscoverySessionHandle {
 impl DiscoverySessionHandle {
     pub fn mode(&self) -> DiscoveryMode {
         self.mode
+    }
+
+    pub fn target_app(&self) -> Option<&str> {
+        self.target_app.as_deref()
     }
 
     pub fn started_at_ms(&self) -> u64 {
@@ -108,10 +145,12 @@ impl DiscoverySessionHandle {
     }
 
     pub fn snapshot(&self) -> Vec<CapturedConn> {
-        self.observer
+        let raw = self
+            .observer
             .as_ref()
             .map(|o| o.snapshot())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        filter_captured_by_app(raw, self.target_app.as_deref())
     }
 
     pub fn stop(mut self) -> DiscoveryResult<Vec<CapturedConn>> {
@@ -124,7 +163,7 @@ impl DiscoverySessionHandle {
             .take()
             .map(|o| o.stop())
             .unwrap_or_default();
-        Ok(captured)
+        Ok(filter_captured_by_app(captured, self.target_app.as_deref()))
     }
 }
 
@@ -183,8 +222,11 @@ impl DiscoverySession {
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
 
+        let target_app = normalize_target_app(config.target_app);
+
         Ok(DiscoverySessionHandle {
             mode: config.mode,
+            target_app,
             started_at_ms,
             timeout: config.timeout,
             observer: Some(observer),
@@ -262,5 +304,29 @@ mod tests {
             0,
             "manual stop must cancel auto-timeout callback"
         );
+    }
+
+    #[test]
+    fn test_filter_captured_by_app_matches_case_insensitively() {
+        let mk = |host: &str, proc_name: Option<&str>| CapturedConn {
+            host: host.to_string(),
+            port: 443,
+            is_https: true,
+            process_name: proc_name.map(String::from),
+            hit_count: 1,
+            direct_failed: true,
+            first_seen_ms: 1,
+            last_seen_ms: 1,
+        };
+        let all = vec![
+            mk("api.cursor.sh", Some("Cursor Helper")),
+            mk("openai.com", Some("Google Chrome")),
+            mk("unknown.example", None),
+        ];
+
+        assert_eq!(filter_captured_by_app(all.clone(), None).len(), 3);
+        let filtered = filter_captured_by_app(all, Some("cursor"));
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].host, "api.cursor.sh");
     }
 }

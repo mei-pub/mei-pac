@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Search,
   Plus,
@@ -8,6 +8,8 @@ import {
   Layers,
   Globe,
   CornerDownRight,
+  Library,
+  SlidersHorizontal,
 } from "lucide-react";
 import type {
   AppGroup,
@@ -57,8 +59,9 @@ export function RulesPage({
   onQuickAddRule,
 }: RulesPageProps) {
   const [search, setSearch] = useState("");
+  const [showAllPresets, setShowAllPresets] = useState(false);
   const [selectedGroupId, setSelectedGroupId] = useState<string>(
-    snapshot.groups[0]?.id ?? "",
+    snapshot.groups.find((g) => g.enabled || !g.is_preset)?.id ?? snapshot.groups[0]?.id ?? "",
   );
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
@@ -72,21 +75,71 @@ export function RulesPage({
   const [newGroupName, setNewGroupName] = useState("");
   const [newGroupCategory, setNewGroupCategory] = useState("自定义应用");
 
+  // Built-in preset library modal state
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [libraryCategory, setLibraryCategory] = useState<string>("全部");
+  const [librarySearch, setLibrarySearch] = useState("");
+  const [libraryOnlyEnabled, setLibraryOnlyEnabled] = useState(false);
+
   useEffect(() => {
     if (!snapshot.groups.some((g) => g.id === selectedGroupId) && snapshot.groups.length > 0) {
-      setSelectedGroupId(snapshot.groups[0].id);
+      setSelectedGroupId(
+        snapshot.groups.find((g) => g.enabled || !g.is_preset)?.id ?? snapshot.groups[0].id,
+      );
     }
   }, [snapshot.groups, selectedGroupId]);
 
-  const filteredGroups = snapshot.groups.filter((g) => {
+  const presetGroups = useMemo(
+    () => snapshot.groups.filter((g) => g.is_preset),
+    [snapshot.groups],
+  );
+  const enabledPresetCount = useMemo(
+    () => presetGroups.filter((g) => g.enabled).length,
+    [presetGroups],
+  );
+
+  const presetCategories = useMemo(() => {
+    const order: string[] = [];
+    const counts = new Map<string, number>();
+    for (const g of presetGroups) {
+      const cat = g.category.trim() || "其他";
+      if (!counts.has(cat)) order.push(cat);
+      counts.set(cat, (counts.get(cat) ?? 0) + 1);
+    }
+    return order.map((name) => ({ name, count: counts.get(name) ?? 0 }));
+  }, [presetGroups]);
+
+  const filteredLibraryPresets = useMemo(() => {
+    const q = librarySearch.trim().toLowerCase();
+    return presetGroups.filter((g) => {
+      if (libraryOnlyEnabled && !g.enabled) return false;
+      if (libraryCategory !== "全部" && (g.category.trim() || "其他") !== libraryCategory) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        g.name.toLowerCase().includes(q) ||
+        g.category.toLowerCase().includes(q) ||
+        g.rules.some((r) => r.pattern.toLowerCase().includes(q))
+      );
+    });
+  }, [presetGroups, libraryCategory, librarySearch, libraryOnlyEnabled]);
+
+  const sidebarGroups = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      g.name.toLowerCase().includes(q) ||
-      g.category.toLowerCase().includes(q) ||
-      g.rules.some((r) => r.pattern.toLowerCase().includes(q))
-    );
-  });
+    return snapshot.groups.filter((g) => {
+      // When searching, search across all groups; otherwise show enabled presets + all custom groups unless toggled
+      if (!q && !showAllPresets && g.is_preset && !g.enabled && g.id !== selectedGroupId) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        g.name.toLowerCase().includes(q) ||
+        g.category.toLowerCase().includes(q) ||
+        g.rules.some((r) => r.pattern.toLowerCase().includes(q))
+      );
+    });
+  }, [snapshot.groups, search, showAllPresets, selectedGroupId]);
 
   const selectedGroup =
     snapshot.groups.find((g) => g.id === selectedGroupId) ?? snapshot.groups[0] ?? null;
@@ -167,6 +220,12 @@ export function RulesPage({
     if (isNarrow) setMobileDetailOpen(true);
   };
 
+  const handleJumpToPreset = (groupId: string) => {
+    setSelectedGroupId(groupId);
+    setLibraryOpen(false);
+    if (isNarrow) setMobileDetailOpen(true);
+  };
+
   const showList = !isNarrow || !mobileDetailOpen;
   const showDetail = !isNarrow || mobileDetailOpen;
 
@@ -176,27 +235,42 @@ export function RulesPage({
       {showList && (
         <div
           className={`surface-card flex min-h-0 flex-col overflow-hidden rounded-xl ${
-            isNarrow ? "w-full" : "w-[272px] shrink-0"
+            isNarrow ? "w-full" : "w-[292px] shrink-0"
           }`}
         >
-          <div className="space-y-2 border-b border-[var(--border-subtle)] p-3">
-            <div className="flex items-center justify-between">
+          <div className="space-y-2.5 border-b border-[var(--border-subtle)] p-3">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-[var(--text-primary)]">
-                智能连接分组 ({snapshot.groups.length})
+                智能连接分组 ({sidebarGroups.length})
               </span>
               <button
                 type="button"
                 onClick={() => setCreateOpen(true)}
-                className="btn-primary flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium"
+                className="btn-secondary flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium"
               >
-                <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span>新建分组</span>
+                <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
+                <span>自定义分组</span>
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setLibraryOpen(true)}
+              className="btn-primary flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-xs font-medium"
+            >
+              <span className="flex items-center gap-1.5">
+                <Library className="h-3.5 w-3.5" strokeWidth={1.5} />
+                <span>内置策略库 ({presetGroups.length >= 100 ? "100+" : presetGroups.length})</span>
+              </span>
+              <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px]">
+                已启 {enabledPresetCount}/{presetGroups.length}
+              </span>
+            </button>
+
             <div className="relative">
               <Search
                 className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
-                strokeWidth={1.75}
+                strokeWidth={1.5}
               />
               <input
                 type="text"
@@ -206,10 +280,23 @@ export function RulesPage({
                 className="app-input w-full rounded-lg py-1.5 pr-2.5 pl-8 text-xs"
               />
             </div>
+
+            <label className="flex cursor-pointer items-center justify-between rounded-md bg-[var(--bg-app)]/70 px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]">
+              <span className="flex items-center gap-1.5">
+                <SlidersHorizontal className="h-3 w-3 text-[var(--text-muted)]" strokeWidth={1.5} />
+                <span>显示全部内置策略</span>
+              </span>
+              <Switch
+                size="sm"
+                checked={showAllPresets}
+                onChange={setShowAllPresets}
+                ariaLabel="显示全部内置策略"
+              />
+            </label>
           </div>
 
           <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
-            {filteredGroups.map((group) => {
+            {sidebarGroups.map((group) => {
               const active = selectedGroup?.id === group.id;
               const enabledCount = group.rules.filter((r) => r.enabled).length;
               return (
@@ -230,9 +317,9 @@ export function RulesPage({
                       <span className="truncate text-xs font-medium text-[var(--text-primary)]">
                         {group.name}
                       </span>
-                      {group.is_preset && <Badge tone="primary">Overlay</Badge>}
+                      {group.is_preset && <Badge tone="primary">内置</Badge>}
                     </div>
-                    <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
                       {group.category} · {enabledCount}/{group.rules.length} 条生效
                     </p>
                   </div>
@@ -247,9 +334,9 @@ export function RulesPage({
                 </div>
               );
             })}
-            {filteredGroups.length === 0 && (
+            {sidebarGroups.length === 0 && (
               <p className="py-8 text-center text-xs text-[var(--text-muted)]">
-                未找到匹配的规则分组
+                未找到匹配的智能连接分组
               </p>
             )}
           </div>
@@ -269,7 +356,7 @@ export function RulesPage({
                     onClick={() => setMobileDetailOpen(false)}
                     className="mb-2.5 flex cursor-pointer items-center gap-1 text-xs font-medium text-[var(--primary)]"
                   >
-                    <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.5} />
                     <span>返回分组列表</span>
                   </button>
                 )}
@@ -308,7 +395,7 @@ export function RulesPage({
                         className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
                         title="删除自定义分组"
                       >
-                        <Trash2 className="h-4 w-4" strokeWidth={1.75} />
+                        <Trash2 className="h-4 w-4" strokeWidth={1.5} />
                       </button>
                     )}
                   </div>
@@ -317,7 +404,7 @@ export function RulesPage({
                 {/* Exit Binding */}
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   <span className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
-                    <CornerDownRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    <CornerDownRight className="h-3.5 w-3.5" strokeWidth={1.5} />
                     <span>{hasEmbeddedCore ? "绑定策略通道：" : "绑定代理出口："}</span>
                   </span>
                   <select
@@ -372,7 +459,7 @@ export function RulesPage({
                   disabled={!newRulePattern.trim()}
                   className="btn-primary flex cursor-pointer items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
                 >
-                  <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
                   <span>添加</span>
                 </button>
               </form>
@@ -437,12 +524,12 @@ export function RulesPage({
                           >
                             {rule.action === "proxy" ? (
                               <>
-                                <ShieldCheck className="h-3 w-3" strokeWidth={1.75} />
+                                <ShieldCheck className="h-3 w-3" strokeWidth={1.5} />
                                 <span>智能代理</span>
                               </>
                             ) : (
                               <>
-                                <Globe className="h-3 w-3" strokeWidth={1.75} />
+                                <Globe className="h-3 w-3" strokeWidth={1.5} />
                                 <span>例外直连</span>
                               </>
                             )}
@@ -457,7 +544,7 @@ export function RulesPage({
                           className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
                           title="删除规则"
                         >
-                          <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                          <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
                         </button>
                       )}
                     </div>
@@ -484,6 +571,154 @@ export function RulesPage({
           )}
         </div>
       )}
+
+      {/* Built-in Preset Library Browser Modal */}
+      <Modal
+        open={libraryOpen}
+        title={`从内置策略库添加（共 ${presetGroups.length} 项预设）`}
+        onClose={() => setLibraryOpen(false)}
+        widthClass="max-w-4xl"
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <span className="text-xs text-[var(--text-secondary)]">
+              当前已启用 <strong className="text-[var(--text-primary)]">{enabledPresetCount}</strong> / {presetGroups.length} 项内置智能连接策略
+            </span>
+            <button
+              type="button"
+              onClick={() => setLibraryOpen(false)}
+              className="btn-primary cursor-pointer rounded-lg px-4 py-1.5 text-xs font-medium"
+            >
+              完成
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3.5">
+          {/* Search + Only Enabled Filter */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative min-w-[220px] flex-1">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
+                strokeWidth={1.5}
+              />
+              <input
+                type="text"
+                value={librarySearch}
+                onChange={(e) => setLibrarySearch(e.target.value)}
+                placeholder="搜索服务名、分类或域名（如 Gemini、YouTube、GitHub、Figma）..."
+                className="app-input w-full rounded-lg py-1.5 pr-3 pl-8 text-xs"
+              />
+            </div>
+            <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)]">
+              <span>仅看已启用</span>
+              <Switch
+                size="sm"
+                checked={libraryOnlyEnabled}
+                onChange={setLibraryOnlyEnabled}
+                ariaLabel="仅显示已启用的内置策略"
+              />
+            </label>
+          </div>
+
+          {/* Category Tabs */}
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => setLibraryCategory("全部")}
+              className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                libraryCategory === "全部"
+                  ? "bg-[var(--primary)] text-white"
+                  : "bg-[var(--bg-app)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              全部 ({presetGroups.length})
+            </button>
+            {presetCategories.map((cat) => (
+              <button
+                key={cat.name}
+                type="button"
+                onClick={() => setLibraryCategory(cat.name)}
+                className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                  libraryCategory === cat.name
+                    ? "bg-[var(--primary)] text-white"
+                    : "bg-[var(--bg-app)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {cat.name} ({cat.count})
+              </button>
+            ))}
+          </div>
+
+          {/* Preset Cards Grid */}
+          {filteredLibraryPresets.length > 0 ? (
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {filteredLibraryPresets.map((preset) => {
+                const previewPatterns = preset.rules.slice(0, 4);
+                const extraCount = Math.max(0, preset.rules.length - previewPatterns.length);
+                return (
+                  <div
+                    key={preset.id}
+                    className={`flex flex-col justify-between rounded-xl border p-3 transition-colors ${
+                      preset.enabled
+                        ? "border-[var(--primary)]/50 bg-[var(--primary-soft)]/30"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-app)]/50 hover:border-[var(--border-strong)]"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                            {preset.name}
+                          </span>
+                          <Badge tone="muted">{preset.category}</Badge>
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                          共 {preset.rules.length} 条内置智能连接规则
+                        </p>
+                      </div>
+                      <Switch
+                        size="sm"
+                        checked={preset.enabled}
+                        onChange={(enabled) => onToggleGroupEnabled(preset.id, enabled)}
+                        ariaLabel={`启用或禁用内置策略 ${preset.name}`}
+                      />
+                    </div>
+
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap gap-1">
+                        {previewPatterns.map((rule) => (
+                          <span
+                            key={rule.id}
+                            className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] border border-[var(--border-subtle)]"
+                          >
+                            {rule.pattern}
+                          </span>
+                        ))}
+                        {extraCount > 0 && (
+                          <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                            +{extraCount}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleJumpToPreset(preset.id)}
+                        className="shrink-0 cursor-pointer text-[11px] font-medium text-[var(--primary)] hover:underline"
+                      >
+                        查看规则
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="py-12 text-center text-xs text-[var(--text-muted)]">
+              未找到匹配的内置策略，请尝试更换搜索词或分类。
+            </div>
+          )}
+        </div>
+      </Modal>
 
       {/* Create Custom Group Modal */}
       <Modal

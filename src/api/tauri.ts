@@ -12,6 +12,7 @@ import type {
   ManualProxyConflict,
   MihomoRuntimeStatus,
   PacEvalResult,
+  PacStructuredPreview,
   ProxyMode,
   RuleAction,
   RuleType,
@@ -99,6 +100,11 @@ export async function previewPac(): Promise<string> {
   return invoke<string>("preview_pac");
 }
 
+export async function getPacStructuredPreview(): Promise<PacStructuredPreview> {
+  if (!isTauriRuntime()) return mockBackend.getPacStructuredPreview();
+  return invoke<PacStructuredPreview>("get_pac_structured_preview");
+}
+
 export async function evaluatePacUrl(rawUrl: string): Promise<PacEvalResult> {
   if (!isTauriRuntime()) return mockBackend.evaluatePacUrl(rawUrl);
   return invoke<PacEvalResult>("evaluate_pac_url", { rawUrl });
@@ -125,14 +131,21 @@ export async function getLogDirPath(): Promise<string> {
 }
 
 // 3. Auto-Discovery Commands
+export async function listRunningApps(): Promise<string[]> {
+  if (!isTauriRuntime()) return mockBackend.listRunningApps();
+  return invoke<string[]>("list_running_apps");
+}
+
 export async function startDiscovery(
   mode: DiscoveryMode,
   timeoutSecs?: number | null,
+  targetApp?: string | null,
 ): Promise<DiscoveryStatus> {
-  if (!isTauriRuntime()) return mockBackend.startDiscovery(mode, timeoutSecs);
+  if (!isTauriRuntime()) return mockBackend.startDiscovery(mode, timeoutSecs, targetApp);
   return invoke<DiscoveryStatus>("start_discovery", {
     mode,
     timeoutSecs: timeoutSecs ?? null,
+    targetApp: targetApp?.trim() ? targetApp.trim() : null,
   });
 }
 
