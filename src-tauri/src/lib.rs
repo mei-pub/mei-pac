@@ -62,10 +62,24 @@ fn get_app_capabilities() -> AppCapabilities {
     build_app_capabilities()
 }
 
+#[cfg(target_os = "macos")]
+pub fn set_macos_dock_visible(app: &AppHandle, visible: bool) {
+    let policy = if visible {
+        tauri::ActivationPolicy::Regular
+    } else {
+        tauri::ActivationPolicy::Accessory
+    };
+    let _ = app.set_activation_policy(policy);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_macos_dock_visible(_app: &AppHandle, _visible: bool) {}
+
 fn show_main_window(app: &AppHandle) {
     if let Some(popover) = app.get_webview_window(TRAY_POPOVER_LABEL) {
         let _ = popover.hide();
     }
+    set_macos_dock_visible(app, true);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
@@ -291,6 +305,7 @@ pub fn run() {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
                 }
+                set_macos_dock_visible(app.handle(), false);
             }
 
             Ok(())
@@ -312,6 +327,7 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+                set_macos_dock_visible(window.app_handle(), false);
             }
         });
 

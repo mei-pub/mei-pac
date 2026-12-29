@@ -164,6 +164,7 @@ pub fn open_main_window(
     if let Some(popover) = app.get_webview_window("tray-popover") {
         let _ = popover.hide();
     }
+    crate::set_macos_dock_visible(&app, true);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
