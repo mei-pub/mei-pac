@@ -5,54 +5,14 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Optional release tag name (for manual test runs, leave empty to only upload workflow artifacts)"
-        required: false
-        default: ""
 
 permissions:
   contents: write
 
 jobs:
-  build:
-    name: ${{ matrix.product }} (${{ matrix.target }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos-latest
-            target: aarch64-apple-darwin
-            arch_label: macos-arm64
-            edition: lite
-            product: mei-pac
-          - platform: macos-latest
-            target: aarch64-apple-darwin
-            arch_label: macos-arm64
-            edition: full
-            product: meiroute
-          - platform: macos-latest
-            target: x86_64-apple-darwin
-            arch_label: macos-x64
-            edition: lite
-            product: mei-pac
-          - platform: macos-latest
-            target: x86_64-apple-darwin
-            arch_label: macos-x64
-            edition: full
-            product: meiroute
-          - platform: windows-latest
-            target: x86_64-pc-windows-msvc
-            arch_label: windows-x64
-            edition: lite
-            product: mei-pac
-          - platform: windows-latest
-            target: x86_64-pc-windows-msvc
-            arch_label: windows-x64
-            edition: full
-            product: meiroute
-
-    runs-on: ${{ matrix.platform }}
+  build-macos:
+    name: macOS (ARM64 + Intel × Mei PAC & MeiRoute)
+    runs-on: macos-14
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -63,10 +23,10 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Install Rust stable
+      - name: Install Rust stable (ARM64 + Intel)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -79,68 +39,152 @@ jobs:
       - name: Typecheck frontend
         run: npm run typecheck
 
-      - name: Run Rust tests (Mei PAC)
-        if: matrix.edition == 'lite'
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Run Rust tests (Mei PAC & MeiRoute)
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml
+          cargo test --manifest-path src-tauri/Cargo.toml --features core-mihomo
 
-      - name: Run Rust tests (MeiRoute)
-        if: matrix.edition == 'full'
-        run: cargo test --manifest-path src-tauri/Cargo.toml --features core-mihomo
-
-      - name: Fetch Mihomo sidecar (MeiRoute)
-        if: matrix.edition == 'full'
+      - name: Fetch Mihomo sidecars (ARM64 + Intel)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/fetch-mihomo.mjs --target ${{ matrix.target }}
+        run: |
+          node scripts/fetch-mihomo.mjs --target aarch64-apple-darwin
+          node scripts/fetch-mihomo.mjs --target x86_64-apple-darwin
 
-      - name: Build Mei PAC
-        if: matrix.edition == 'lite'
-        run: npm run build:lite -- --target ${{ matrix.target }}
+      - name: Build Mei PAC (ARM64 + Intel)
+        run: |
+          npm run build:lite -- --target aarch64-apple-darwin
+          npm run build:lite -- --target x86_64-apple-darwin
 
-      - name: Build MeiRoute
-        if: matrix.edition == 'full'
-        run: npm run build:full -- --target ${{ matrix.target }}
-
-      - name: Stage macOS release assets
-        if: runner.os == 'macOS'
+      - name: Stage Mei PAC macOS assets
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p release-stage
-          BUNDLE_DIR="src-tauri/target/${{ matrix.target }}/release/bundle"
           shopt -s nullglob
-          for f in "$BUNDLE_DIR"/dmg/*.dmg; do
-            cp "$f" "release-stage/${{ matrix.product }}-${{ matrix.arch_label }}.dmg"
+          for pair in "aarch64-apple-darwin:macos-arm64" "x86_64-apple-darwin:macos-x64"; do
+            target="${pair%%:*}"
+            label="${pair##*:}"
+            bundle="src-tauri/target/${target}/release/bundle"
+            for f in "$bundle"/dmg/*.dmg; do
+              cp "$f" "release-stage/mei-pac-${label}.dmg"
+            done
+            for app in "$bundle"/macos/*.app; do
+              tar -czf "release-stage/mei-pac-${label}.app.tar.gz" -C "$(dirname "$app")" "$(basename "$app")"
+            done
+            rm -rf "$bundle"
           done
-          for app in "$BUNDLE_DIR"/macos/*.app; do
-            tar -czf "release-stage/${{ matrix.product }}-${{ matrix.arch_label }}.app.tar.gz" -C "$(dirname "$app")" "$(basename "$app")"
+
+      - name: Build MeiRoute (ARM64 + Intel)
+        run: |
+          npm run build:full -- --target aarch64-apple-darwin
+          npm run build:full -- --target x86_64-apple-darwin
+
+      - name: Stage MeiRoute macOS assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for pair in "aarch64-apple-darwin:macos-arm64" "x86_64-apple-darwin:macos-x64"; do
+            target="${pair%%:*}"
+            label="${pair##*:}"
+            bundle="src-tauri/target/${target}/release/bundle"
+            for f in "$bundle"/dmg/*.dmg; do
+              cp "$f" "release-stage/meiroute-${label}.dmg"
+            done
+            for app in "$bundle"/macos/*.app; do
+              tar -czf "release-stage/meiroute-${label}.app.tar.gz" -C "$(dirname "$app")" "$(basename "$app")"
+            done
           done
           ls -lh release-stage
 
-      - name: Stage Windows release assets
-        if: runner.os == 'Windows'
+      - name: Upload macOS release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-bundles
+          path: release-stage/*
+          if-no-files-found: error
+
+  build-windows:
+    name: Windows x64 (Mei PAC & MeiRoute)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust stable (Windows x64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Typecheck frontend
+        run: npm run typecheck
+
+      - name: Run Rust tests (Mei PAC & MeiRoute)
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml
+          cargo test --manifest-path src-tauri/Cargo.toml --features core-mihomo
+
+      - name: Fetch Mihomo sidecar (Windows x64)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/fetch-mihomo.mjs --target x86_64-pc-windows-msvc
+
+      - name: Build Mei PAC (Windows x64)
+        run: npm run build:lite -- --target x86_64-pc-windows-msvc
+
+      - name: Stage Mei PAC Windows assets
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release-stage | Out-Null
-          $bundleDir = "src-tauri/target/${{ matrix.target }}/release/bundle"
-          Get-ChildItem "$bundleDir/nsis/*.exe" -ErrorAction SilentlyContinue | ForEach-Object {
-            Copy-Item $_.FullName "release-stage/${{ matrix.product }}-${{ matrix.arch_label }}-setup.exe"
+          $bundle = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
+          Get-ChildItem "$bundle/nsis/*.exe" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName "release-stage/mei-pac-windows-x64-setup.exe"
           }
-          Get-ChildItem "$bundleDir/msi/*.msi" -ErrorAction SilentlyContinue | ForEach-Object {
-            Copy-Item $_.FullName "release-stage/${{ matrix.product }}-${{ matrix.arch_label }}.msi"
+          Get-ChildItem "$bundle/msi/*.msi" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName "release-stage/mei-pac-windows-x64.msi"
+          }
+          Remove-Item -Recurse -Force $bundle -ErrorAction SilentlyContinue
+
+      - name: Build MeiRoute (Windows x64)
+        run: npm run build:full -- --target x86_64-pc-windows-msvc
+
+      - name: Stage MeiRoute Windows assets
+        shell: pwsh
+        run: |
+          $bundle = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
+          Get-ChildItem "$bundle/nsis/*.exe" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName "release-stage/meiroute-windows-x64-setup.exe"
+          }
+          Get-ChildItem "$bundle/msi/*.msi" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName "release-stage/meiroute-windows-x64.msi"
           }
           Get-ChildItem release-stage
 
-      - name: Upload bundle artifacts
+      - name: Upload Windows release assets
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.product }}-${{ matrix.arch_label }}
+          name: windows-bundles
           path: release-stage/*
           if-no-files-found: error
 
   publish-release:
     name: Publish GitHub Release
-    needs: build
+    needs: [build-macos, build-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
