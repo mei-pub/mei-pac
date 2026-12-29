@@ -15,6 +15,7 @@ import {
   Activity,
   ArrowDown,
   ArrowUp,
+  Puzzle,
 } from "lucide-react";
 import type {
   AppStateSnapshot,
@@ -439,6 +440,31 @@ export function OverviewPage({
             <span>{submitting ? "添加中..." : "添加规则"}</span>
           </button>
         </form>
+      </section>
+
+      {/* Browser Extension Quick Entry Banner */}
+      <section className="surface-card surface-card-hover flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3.5">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--primary-soft)] text-[var(--primary)]">
+            <Puzzle className="h-[18px] w-[18px]" strokeWidth={1.5} />
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-[var(--text-primary)]">
+              浏览器扩展引导 · 安装 Chrome 助手自动捕获失败请求
+            </p>
+            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+              访问受限网页时一键智能归并主域名并写入本地规则，即时热更新 PAC。
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => onNavigate("extension")}
+          className="btn-secondary flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+        >
+          <span>查看安装引导</span>
+          <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.5} />
+        </button>
       </section>
 
       {/* MeiRoute Live Traffic Mini Card & Exit IP Board */}

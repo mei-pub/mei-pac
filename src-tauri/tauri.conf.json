@@ -26,6 +26,10 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": {
+      "../browser-extension/*": "browser-extension/",
+      "../browser-extension/icons/*": "browser-extension/icons/"
+    },
     "macOS": {
       "hardenedRuntime": true
     },

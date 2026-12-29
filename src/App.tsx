@@ -36,6 +36,7 @@ import { StrategyChannelsPage } from "./pages/StrategyChannelsPage";
 import { SubscriptionsPage } from "./pages/SubscriptionsPage";
 import { ConnectionsPage } from "./pages/ConnectionsPage";
 import { PacTesterPage } from "./pages/PacTesterPage";
+import { ExtensionGuidePage } from "./pages/ExtensionGuidePage";
 import { LogsPage } from "./pages/LogsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 
@@ -912,6 +913,16 @@ export default function App() {
                 onLoadPacScript={api.previewPac}
                 onLoadStructuredPreview={api.getPacStructuredPreview}
                 onEvaluateUrl={api.evaluatePacUrl}
+                onNotify={notify}
+              />
+            )}
+
+            {activePage === "extension" && (
+              <ExtensionGuidePage
+                productName={productName}
+                pacPort={snapshot.pac_port}
+                onFetchInfo={api.getExtensionInfo}
+                onOpenFolder={api.openExtensionFolder}
                 onNotify={notify}
               />
             )}

@@ -9,6 +9,7 @@ import type {
   DiscoveryMode,
   DiscoveryProbeResult,
   DiscoveryStatus,
+  ExtensionGuideInfo,
   ExternalPortConfig,
   LogEntry,
   ManualProxyConflict,
@@ -1606,5 +1607,20 @@ export const mockBackend = {
       group_name: targetGroup.name,
       snapshot,
     };
+  },
+
+  async getExtensionInfo(): Promise<ExtensionGuideInfo> {
+    const port = mockState.settings.pac_port;
+    return {
+      bridge_url: `http://127.0.0.1:${port}/api/v1`,
+      bridge_port: port,
+      bridge_online: true,
+      extension_dir: "/Users/demo/Library/Application Support/com.mei.pac/browser-extension",
+      exists: true,
+    };
+  },
+
+  async openExtensionFolder(): Promise<string> {
+    return "/Users/demo/Library/Application Support/com.mei.pac/browser-extension";
   },
 };

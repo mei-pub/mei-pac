@@ -10,6 +10,7 @@ import type {
   DiscoveryMode,
   DiscoveryProbeResult,
   DiscoveryStatus,
+  ExtensionGuideInfo,
   ExternalPortConfig,
   LogEntry,
   ManualProxyConflict,
@@ -147,6 +148,16 @@ export async function checkSysproxyConflict(): Promise<ManualProxyConflict | nul
 export async function getLogDirPath(): Promise<string> {
   if (!isTauriRuntime()) return mockBackend.getLogDirPath();
   return invoke<string>("get_log_dir_path");
+}
+
+export async function getExtensionInfo(): Promise<ExtensionGuideInfo> {
+  if (!isTauriRuntime()) return mockBackend.getExtensionInfo();
+  return invoke<ExtensionGuideInfo>("get_extension_info");
+}
+
+export async function openExtensionFolder(): Promise<string> {
+  if (!isTauriRuntime()) return mockBackend.openExtensionFolder();
+  return invoke<string>("open_extension_folder");
 }
 
 // 3. Auto-Discovery Commands

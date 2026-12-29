@@ -7,7 +7,9 @@ use crate::pac::{
 };
 use crate::state::{AppState, AppStateSnapshot, PacImportResult};
 use crate::sysproxy::ManualProxyConflict;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -211,4 +213,184 @@ pub fn safe_quit(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), 
     state.shutdown_cleanup();
     app.exit(0);
     Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionGuideInfo {
+    pub bridge_url: String,
+    pub bridge_port: u16,
+    pub bridge_online: bool,
+    pub extension_dir: String,
+    pub exists: bool,
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<usize, String> {
+    fs::create_dir_all(dst)
+        .map_err(|e| format!("failed to create directory {}: {e}", dst.display()))?;
+    let mut copied = 0usize;
+    let entries = fs::read_dir(src)
+        .map_err(|e| format!("failed to read directory {}: {e}", src.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("failed to read directory entry: {e}"))?;
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let from = entry.path();
+        let to = dst.join(&name);
+        let file_type = entry
+            .file_type()
+            .map_err(|e| format!("failed to inspect {}: {e}", from.display()))?;
+        if file_type.is_dir() {
+            copied += copy_dir_recursive(&from, &to)?;
+        } else if file_type.is_file() {
+            fs::copy(&from, &to).map_err(|e| {
+                format!(
+                    "failed to copy {} to {}: {e}",
+                    from.display(),
+                    to.display()
+                )
+            })?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
+}
+
+pub(crate) fn sync_extension_dir(source_dir: &Path, target_dir: &Path) -> Result<usize, String> {
+    if !source_dir.join("manifest.json").is_file() {
+        return Err(format!(
+            "extension manifest.json not found in {}",
+            source_dir.display()
+        ));
+    }
+    copy_dir_recursive(source_dir, target_dir)
+}
+
+fn resolve_and_sync_extension_dir(app: &AppHandle, data_dir: &Path) -> (PathBuf, bool) {
+    let target_dir = data_dir.join("browser-extension");
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        candidates.push(resource_dir.join("browser-extension"));
+        candidates.push(resource_dir.join("_up_").join("browser-extension"));
+    }
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../browser-extension"));
+
+    for candidate in candidates {
+        if candidate.join("manifest.json").is_file() {
+            if sync_extension_dir(&candidate, &target_dir).is_ok()
+                && target_dir.join("manifest.json").is_file()
+            {
+                return (target_dir, true);
+            }
+        }
+    }
+
+    let exists = target_dir.join("manifest.json").is_file();
+    (target_dir, exists)
+}
+
+#[tauri::command]
+pub fn get_extension_info(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ExtensionGuideInfo, String> {
+    let (_, bridge_port) = state.pac_url_and_port();
+    let bridge_online = state
+        .pac_server
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .is_some();
+    let bridge_url = format!("http://127.0.0.1:{bridge_port}/api/v1");
+    let (ext_dir, exists) = resolve_and_sync_extension_dir(&app, &state.data_dir);
+
+    Ok(ExtensionGuideInfo {
+        bridge_url,
+        bridge_port,
+        bridge_online,
+        extension_dir: ext_dir.to_string_lossy().to_string(),
+        exists,
+    })
+}
+
+#[tauri::command]
+pub fn open_extension_folder(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    let (ext_dir, exists) = resolve_and_sync_extension_dir(&app, &state.data_dir);
+    if !exists {
+        return Err(format!(
+            "未找到可用的浏览器扩展目录：{}",
+            ext_dir.display()
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&ext_dir)
+            .spawn()
+            .map_err(|e| format!("无法在访达中打开目录 {}: {e}", ext_dir.display()))?;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&ext_dir)
+            .spawn()
+            .map_err(|e| format!("无法在资源管理器中打开目录 {}: {e}", ext_dir.display()))?;
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&ext_dir)
+            .spawn()
+            .map_err(|e| format!("无法打开目录 {}: {e}", ext_dir.display()))?;
+    }
+
+    Ok(ext_dir.to_string_lossy().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn test_sync_extension_dir_copies_manifest_and_icons() {
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../browser-extension");
+        assert!(
+            source.join("manifest.json").is_file(),
+            "workspace browser-extension/manifest.json should exist"
+        );
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp_root = std::env::temp_dir().join(format!(
+            "mei-pac-ext-sync-test-{}-{nonce}",
+            std::process::id()
+        ));
+        let target = temp_root.join("browser-extension");
+
+        let copied = sync_extension_dir(&source, &target).expect("sync should succeed");
+        assert!(copied >= 6, "expected extension files and icons to be copied");
+        assert!(target.join("manifest.json").is_file());
+        assert!(target.join("background.js").is_file());
+        assert!(target.join("popup.html").is_file());
+        assert!(target.join("popup.css").is_file());
+        assert!(target.join("popup.js").is_file());
+        assert!(target.join("icons").join("icon128.png").is_file());
+        assert!(target.join("icons").join("icon64.png").is_file());
+        assert!(target.join("icons").join("icon32.png").is_file());
+
+        // Re-syncing over existing directory should also succeed cleanly
+        let copied_again = sync_extension_dir(&source, &target).expect("re-sync should succeed");
+        assert_eq!(copied, copied_again);
+
+        let _ = fs::remove_dir_all(&temp_root);
+    }
 }

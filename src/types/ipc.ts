@@ -346,6 +346,14 @@ export interface TrafficSample {
   memory_bytes: number;
 }
 
+export interface ExtensionGuideInfo {
+  bridge_url: string;
+  bridge_port: number;
+  bridge_online: boolean;
+  extension_dir: string;
+  exists: boolean;
+}
+
 // UI-only navigation types
 export type PageId =
   | "overview"
@@ -356,6 +364,7 @@ export type PageId =
   | "subs"
   | "connections"
   | "pac"
+  | "extension"
   | "logs"
   | "settings";
 
