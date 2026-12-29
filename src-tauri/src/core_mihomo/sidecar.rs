@@ -1,7 +1,7 @@
 use std::collections::hash_map::RandomState;
 use std::fmt;
 use std::hash::{BuildHasher, Hasher};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -105,9 +105,16 @@ struct DelayResponse {
     delay: u32,
 }
 
+#[derive(Debug, Deserialize)]
+struct VersionResponse {
+    version: String,
+}
+
 pub struct MihomoController {
     controller_port: u16,
     secret: String,
+    binary_path: Option<PathBuf>,
+    work_dir: Option<PathBuf>,
     client: reqwest::Client,
     child: Mutex<Option<Child>>,
 }
@@ -127,6 +134,8 @@ impl MihomoController {
         Ok(Self {
             controller_port,
             secret,
+            binary_path: None,
+            work_dir: None,
             client,
             child: Mutex::new(None),
         })
@@ -168,6 +177,8 @@ impl MihomoController {
         let controller = Self {
             controller_port,
             secret,
+            binary_path: Some(binary_path.to_path_buf()),
+            work_dir: Some(work_dir.to_path_buf()),
             client,
             child: Mutex::new(Some(child)),
         };
@@ -212,6 +223,14 @@ impl MihomoController {
         self.controller_port
     }
 
+    pub fn binary_path(&self) -> Option<&Path> {
+        self.binary_path.as_deref()
+    }
+
+    pub fn work_dir(&self) -> Option<&Path> {
+        self.work_dir.as_deref()
+    }
+
     pub fn base_url(&self) -> String {
         format!("http://127.0.0.1:{}", self.controller_port)
     }
@@ -231,6 +250,32 @@ impl MihomoController {
             .map_err(|e| SidecarError::HttpError(e.to_string()))?;
 
         Ok(resp.status().is_success())
+    }
+
+    pub async fn get_version(&self) -> Result<String, SidecarError> {
+        let url = format!("{}/version", self.base_url());
+        let resp = self
+            .client
+            .get(&url)
+            .header(reqwest::header::AUTHORIZATION, self.auth_header())
+            .send()
+            .await
+            .map_err(|e| SidecarError::HttpError(e.to_string()))?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(SidecarError::ApiError {
+                status: status.as_u16(),
+                body,
+            });
+        }
+
+        let parsed: VersionResponse = resp
+            .json()
+            .await
+            .map_err(|e| SidecarError::InvalidResponse(e.to_string()))?;
+        Ok(parsed.version)
     }
 
     pub async fn reload_config(&self, path: &Path) -> Result<(), SidecarError> {
@@ -490,6 +535,10 @@ mod tests {
             .expect("create controller client");
 
         assert!(controller.health_check().await.expect("health check"));
+        assert_eq!(
+            controller.get_version().await.expect("get_version"),
+            "1.18.0"
+        );
 
         controller
             .reload_config(Path::new("/tmp/mihomo-runtime.yaml"))

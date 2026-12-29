@@ -292,7 +292,7 @@ pub async fn get_channel_statuses(
 pub async fn trigger_strategy_evaluation(
     state: State<'_, Arc<AppState>>,
 ) -> Result<HashMap<String, ChannelRuntimeStatus>, String> {
-    let scheduler = {
+    let mut scheduler = {
         state
             .mihomo
             .scheduler
@@ -300,6 +300,18 @@ pub async fn trigger_strategy_evaluation(
             .unwrap_or_else(|p| p.into_inner())
             .clone()
     };
+
+    if scheduler.is_none() {
+        let _ = state.start_mihomo().await;
+        scheduler = {
+            state
+                .mihomo
+                .scheduler
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        };
+    }
 
     if let Some(sched) = scheduler {
         return Ok(sched.evaluate_now().await);
@@ -354,4 +366,90 @@ pub async fn trigger_strategy_evaluation(
 #[tauri::command]
 pub fn get_mihomo_status(state: State<'_, Arc<AppState>>) -> Result<MihomoRuntimeStatus, String> {
     Ok(state.mihomo_status())
+}
+
+#[tauri::command]
+pub async fn start_mihomo(
+    state: State<'_, Arc<AppState>>,
+) -> Result<MihomoRuntimeStatus, String> {
+    state.start_mihomo().await
+}
+
+#[tauri::command]
+pub fn stop_mihomo(state: State<'_, Arc<AppState>>) -> Result<MihomoRuntimeStatus, String> {
+    Ok(state.stop_mihomo())
+}
+
+#[tauri::command]
+pub async fn restart_mihomo(
+    state: State<'_, Arc<AppState>>,
+) -> Result<MihomoRuntimeStatus, String> {
+    state.restart_mihomo().await
+}
+
+#[tauri::command]
+pub async fn test_all_nodes_delay(
+    state: State<'_, Arc<AppState>>,
+) -> Result<HashMap<String, u32>, String> {
+    let mut scheduler = {
+        state
+            .mihomo
+            .scheduler
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    };
+
+    if scheduler.is_none() {
+        state.start_mihomo().await?;
+        scheduler = {
+            state
+                .mihomo
+                .scheduler
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        };
+    }
+
+    let Some(sched) = scheduler else {
+        return Err("Mihomo 内核未运行，无法执行测速".to_string());
+    };
+
+    let delays = sched.probe_all_nodes().await;
+    let _ = sched.evaluate_with_delays(&delays).await;
+    Ok(delays)
+}
+
+#[tauri::command]
+pub async fn test_single_node_delay(
+    state: State<'_, Arc<AppState>>,
+    namespaced_name: String,
+) -> Result<Option<u32>, String> {
+    let mut scheduler = {
+        state
+            .mihomo
+            .scheduler
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    };
+
+    if scheduler.is_none() {
+        state.start_mihomo().await?;
+        scheduler = {
+            state
+                .mihomo
+                .scheduler
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        };
+    }
+
+    let Some(sched) = scheduler else {
+        return Err("Mihomo 内核未运行，无法执行测速".to_string());
+    };
+
+    Ok(sched.probe_single_node(&namespaced_name).await)
 }

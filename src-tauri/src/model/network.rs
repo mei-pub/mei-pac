@@ -37,6 +37,10 @@ fn default_min_remaining_gb() -> f64 {
     10.0
 }
 
+fn default_quota_interval_secs() -> u64 {
+    300
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(tag = "type", content = "ip", rename_all = "snake_case")]
 pub enum ListenPolicy {
@@ -119,6 +123,8 @@ pub enum ChannelStrategy {
     QuotaFirst {
         #[serde(default = "default_min_remaining_gb")]
         min_remaining_gb: f64,
+        #[serde(default = "default_quota_interval_secs")]
+        interval_secs: u64,
     },
 }
 

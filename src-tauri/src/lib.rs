@@ -149,7 +149,7 @@ fn setup_tray(app: &AppHandle, app_state: Arc<AppState>) -> tauri::Result<()> {
         const TRAY_ICON_BYTES: &[u8] = include_bytes!("../icons/tray-mei-pac.png");
 
         if let Ok(tray_icon) = tauri::image::Image::from_bytes(TRAY_ICON_BYTES) {
-            builder = builder.icon(tray_icon).icon_as_template(true);
+            builder = builder.icon_templated(tray_icon);
         } else if let Some(icon) = app.default_window_icon() {
             builder = builder.icon(icon.clone());
         }
@@ -233,6 +233,11 @@ pub fn run() {
         commands::core_cmds::get_channel_statuses,
         commands::core_cmds::trigger_strategy_evaluation,
         commands::core_cmds::get_mihomo_status,
+        commands::core_cmds::start_mihomo,
+        commands::core_cmds::stop_mihomo,
+        commands::core_cmds::restart_mihomo,
+        commands::core_cmds::test_all_nodes_delay,
+        commands::core_cmds::test_single_node_delay,
     ]);
 
     #[cfg(not(feature = "core-mihomo"))]

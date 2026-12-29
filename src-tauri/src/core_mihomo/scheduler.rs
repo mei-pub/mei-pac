@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock as StdRwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use regex::RegexBuilder;
@@ -16,6 +16,23 @@ use crate::model::{ChannelStrategy, NodeRef, StrategyChannel};
 
 const REJECT_TARGET: &str = "REJECT";
 const MAX_CONCURRENT_DELAY_PROBES: usize = 8;
+pub const MIN_SCHEDULER_INTERVAL_SECS: u64 = 15;
+pub const MAX_SCHEDULER_INTERVAL_SECS: u64 = 3600;
+pub const DEFAULT_SCHEDULER_INTERVAL_SECS: u64 = 300;
+
+pub fn compute_scheduler_interval_secs(channels: &[StrategyChannel]) -> u64 {
+    channels
+        .iter()
+        .filter(|c| c.enabled)
+        .filter_map(|c| match &c.strategy {
+            ChannelStrategy::Fastest { interval_secs, .. } => Some(*interval_secs),
+            ChannelStrategy::QuotaFirst { interval_secs, .. } => Some(*interval_secs),
+            ChannelStrategy::Fixed { .. } => None,
+        })
+        .min()
+        .unwrap_or(DEFAULT_SCHEDULER_INTERVAL_SECS)
+        .clamp(MIN_SCHEDULER_INTERVAL_SECS, MAX_SCHEDULER_INTERVAL_SECS)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -301,9 +318,9 @@ pub fn evaluate_channel_target_at(
             let candidates = filter_candidates(channel, pool);
             pick_fastest_candidate(&candidates, delays, current, *tolerance_ms)
         }
-        ChannelStrategy::QuotaFirst { min_remaining_gb } => {
-            evaluate_quota_first(channel, pool, delays, *min_remaining_gb, now_unix)
-        }
+        ChannelStrategy::QuotaFirst {
+            min_remaining_gb, ..
+        } => evaluate_quota_first(channel, pool, delays, *min_remaining_gb, now_unix),
     }
 }
 
@@ -321,39 +338,14 @@ struct SchedulerState {
     pool: RwLock<UnifiedNodePool>,
     channels: RwLock<Vec<StrategyChannel>>,
     statuses: RwLock<HashMap<String, ChannelRuntimeStatus>>,
+    shared_delays: Arc<StdRwLock<HashMap<String, u32>>>,
     delay_test_url: String,
     delay_timeout_ms: u64,
 }
 
 impl SchedulerState {
-    async fn probe_delays(&self, pool: &UnifiedNodePool, channels: &[StrategyChannel]) -> HashMap<String, u32> {
-        let mut nodes_to_probe: HashSet<String> = HashSet::new();
-
-        for ch in channels.iter().filter(|c| c.enabled) {
-            match &ch.strategy {
-                ChannelStrategy::Fixed {
-                    node_ref,
-                    block_on_missing,
-                    fallback_node,
-                } => {
-                    if let Some(found) = find_node_in_pool(pool, node_ref) {
-                        nodes_to_probe.insert(found);
-                    } else if let Some(fb) = fallback_node.as_ref().and_then(|f| find_node_in_pool(pool, f)) {
-                        nodes_to_probe.insert(fb);
-                    } else if !*block_on_missing {
-                        for cand in filter_candidates(ch, pool) {
-                            nodes_to_probe.insert(cand.namespaced_name.clone());
-                        }
-                    }
-                }
-                ChannelStrategy::Fastest { .. } | ChannelStrategy::QuotaFirst { .. } => {
-                    for cand in filter_candidates(ch, pool) {
-                        nodes_to_probe.insert(cand.namespaced_name.clone());
-                    }
-                }
-            }
-        }
-
+    async fn probe_node_set(&self, nodes_to_probe: HashSet<String>) -> HashMap<String, u32> {
+        let probed_names: Vec<String> = nodes_to_probe.iter().cloned().collect();
         let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_DELAY_PROBES));
         let mut join_set = JoinSet::new();
 
@@ -382,7 +374,91 @@ impl SchedulerState {
             }
         }
 
+        {
+            let mut guard = self
+                .shared_delays
+                .write()
+                .unwrap_or_else(|p| p.into_inner());
+            for name in &probed_names {
+                if let Some(&delay) = delays.get(name) {
+                    guard.insert(name.clone(), delay);
+                } else {
+                    guard.remove(name);
+                }
+            }
+        }
+
         delays
+    }
+
+    async fn probe_delays(
+        &self,
+        pool: &UnifiedNodePool,
+        channels: &[StrategyChannel],
+    ) -> HashMap<String, u32> {
+        let mut nodes_to_probe: HashSet<String> = HashSet::new();
+
+        for ch in channels.iter().filter(|c| c.enabled) {
+            match &ch.strategy {
+                ChannelStrategy::Fixed {
+                    node_ref,
+                    block_on_missing,
+                    fallback_node,
+                } => {
+                    if let Some(found) = find_node_in_pool(pool, node_ref) {
+                        nodes_to_probe.insert(found);
+                    } else if let Some(fb) =
+                        fallback_node.as_ref().and_then(|f| find_node_in_pool(pool, f))
+                    {
+                        nodes_to_probe.insert(fb);
+                    } else if !*block_on_missing {
+                        for cand in filter_candidates(ch, pool) {
+                            nodes_to_probe.insert(cand.namespaced_name.clone());
+                        }
+                    }
+                }
+                ChannelStrategy::Fastest { .. } | ChannelStrategy::QuotaFirst { .. } => {
+                    for cand in filter_candidates(ch, pool) {
+                        nodes_to_probe.insert(cand.namespaced_name.clone());
+                    }
+                }
+            }
+        }
+
+        self.probe_node_set(nodes_to_probe).await
+    }
+
+    async fn probe_all_nodes(&self) -> HashMap<String, u32> {
+        let pool = self.pool.read().await.clone();
+        let all_nodes: HashSet<String> = pool
+            .nodes
+            .iter()
+            .map(|n| n.namespaced_name.clone())
+            .collect();
+        self.probe_node_set(all_nodes).await
+    }
+
+    async fn probe_single_node(&self, namespaced_name: &str) -> Option<u32> {
+        let result = self
+            .controller
+            .test_node_delay(namespaced_name, &self.delay_test_url, self.delay_timeout_ms)
+            .await
+            .ok()
+            .filter(|&d| d > 0);
+
+        {
+            let mut guard = self
+                .shared_delays
+                .write()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(delay) = result {
+                guard.insert(namespaced_name.to_string(), delay);
+            } else {
+                guard.remove(namespaced_name);
+            }
+        }
+
+        result
     }
 
     async fn evaluate_with_delays(
@@ -464,6 +540,7 @@ impl SchedulerState {
 pub struct StrategyScheduler {
     state: Arc<SchedulerState>,
     shutdown_tx: watch::Sender<bool>,
+    interval_tx: watch::Sender<Duration>,
     task_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -474,29 +551,48 @@ impl StrategyScheduler {
         channels: Vec<StrategyChannel>,
         config: SchedulerConfig,
     ) -> Self {
+        Self::start_with_shared_delays(
+            controller,
+            pool,
+            channels,
+            config,
+            Arc::new(StdRwLock::new(HashMap::new())),
+        )
+    }
+
+    pub fn start_with_shared_delays(
+        controller: Arc<MihomoController>,
+        pool: UnifiedNodePool,
+        channels: Vec<StrategyChannel>,
+        config: SchedulerConfig,
+        shared_delays: Arc<StdRwLock<HashMap<String, u32>>>,
+    ) -> Self {
         let state = Arc::new(SchedulerState {
             controller,
             pool: RwLock::new(pool),
             channels: RwLock::new(channels),
             statuses: RwLock::new(HashMap::new()),
+            shared_delays,
             delay_test_url: config.delay_test_url,
             delay_timeout_ms: config.delay_timeout_ms,
         });
 
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let initial_interval = config.tick_interval.max(Duration::from_secs(1));
+        let (interval_tx, mut interval_rx) = watch::channel(initial_interval);
         let bg_state = Arc::clone(&state);
-        let tick_interval = config.tick_interval.max(Duration::from_secs(1));
 
         let handle = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(tick_interval);
-            // Skip immediate tick so caller can decide when to trigger initial evaluation
-            // or wait for the first scheduled interval without racing startup.
-            interval.tick().await;
-
             loop {
+                let wait_dur = *interval_rx.borrow();
                 tokio::select! {
-                    _ = interval.tick() => {
+                    _ = tokio::time::sleep(wait_dur) => {
                         let _ = bg_state.evaluate_now().await;
+                    }
+                    changed = interval_rx.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
                     }
                     changed = shutdown_rx.changed() => {
                         if changed.is_err() || *shutdown_rx.borrow() {
@@ -510,13 +606,38 @@ impl StrategyScheduler {
         Self {
             state,
             shutdown_tx,
+            interval_tx,
             task_handle: Mutex::new(Some(handle)),
         }
     }
 
     pub async fn update_inputs(&self, pool: UnifiedNodePool, channels: Vec<StrategyChannel>) {
+        let next_interval = Duration::from_secs(compute_scheduler_interval_secs(&channels));
         *self.state.pool.write().await = pool;
         *self.state.channels.write().await = channels;
+        if *self.interval_tx.borrow() != next_interval {
+            let _ = self.interval_tx.send(next_interval);
+        }
+    }
+
+    pub fn interval_secs(&self) -> u64 {
+        self.interval_tx.borrow().as_secs()
+    }
+
+    pub fn node_delays(&self) -> HashMap<String, u32> {
+        self.state
+            .shared_delays
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    pub async fn probe_all_nodes(&self) -> HashMap<String, u32> {
+        self.state.probe_all_nodes().await
+    }
+
+    pub async fn probe_single_node(&self, namespaced_name: &str) -> Option<u32> {
+        self.state.probe_single_node(namespaced_name).await
     }
 
     pub async fn evaluate_now(&self) -> HashMap<String, ChannelRuntimeStatus> {
@@ -801,6 +922,7 @@ mod tests {
             channel_kind: ChannelKind::MainPort,
             strategy: ChannelStrategy::QuotaFirst {
                 min_remaining_gb: 10.0,
+                interval_secs: 300,
             },
             subscription_ids: vec![],
             keyword_filter: None,
@@ -980,11 +1102,76 @@ mod tests {
         let stored = scheduler.statuses().await;
         assert_eq!(stored, statuses);
 
+        // Shared delays should have been populated by evaluate_now
+        let measured = scheduler.node_delays();
+        assert_eq!(measured.get("sub_a::HK 01").copied(), Some(140));
+        assert_eq!(measured.get("sub_a::HK 02").copied(), Some(55));
+
+        // probe_all_nodes & probe_single_node should also work and sync delays
+        let all_delays = scheduler.probe_all_nodes().await;
+        assert_eq!(all_delays.len(), 2);
+        assert_eq!(
+            scheduler.probe_single_node("sub_a::HK 02").await,
+            Some(55)
+        );
+        assert_eq!(
+            scheduler.probe_single_node("sub_a::MISSING").await,
+            None
+        );
+
         scheduler.shutdown().await;
         server_handle.abort();
 
         let calls = mock.selected.lock().unwrap().clone();
         assert!(calls.contains(&("ch_fast".to_string(), "sub_a::HK 02".to_string())));
         assert!(calls.contains(&("ch_ai_fixed".to_string(), "REJECT".to_string())));
+    }
+
+    #[test]
+    fn test_compute_scheduler_interval_secs_clamps_and_takes_minimum() {
+        let channels = vec![
+            StrategyChannel {
+                id: "c1".to_string(),
+                name: "Fast".to_string(),
+                enabled: true,
+                channel_kind: ChannelKind::MainPort,
+                strategy: ChannelStrategy::Fastest {
+                    tolerance_ms: 50,
+                    interval_secs: 180,
+                },
+                subscription_ids: vec![],
+                keyword_filter: None,
+            },
+            StrategyChannel {
+                id: "c2".to_string(),
+                name: "Quota".to_string(),
+                enabled: true,
+                channel_kind: ChannelKind::MainPort,
+                strategy: ChannelStrategy::QuotaFirst {
+                    min_remaining_gb: 10.0,
+                    interval_secs: 60,
+                },
+                subscription_ids: vec![],
+                keyword_filter: None,
+            },
+        ];
+        assert_eq!(compute_scheduler_interval_secs(&channels), 60);
+
+        let too_small = vec![StrategyChannel {
+            strategy: ChannelStrategy::Fastest {
+                tolerance_ms: 50,
+                interval_secs: 3,
+            },
+            ..channels[0].clone()
+        }];
+        assert_eq!(
+            compute_scheduler_interval_secs(&too_small),
+            MIN_SCHEDULER_INTERVAL_SECS
+        );
+
+        assert_eq!(
+            compute_scheduler_interval_secs(&[]),
+            DEFAULT_SCHEDULER_INTERVAL_SECS
+        );
     }
 }

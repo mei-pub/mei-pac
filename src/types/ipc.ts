@@ -47,6 +47,7 @@ export type ChannelStrategy =
   | {
       type: "quota_first";
       min_remaining_gb: number;
+      interval_secs: number;
     };
 
 export interface StrategyChannel {
@@ -234,10 +235,14 @@ export interface ChannelRuntimeStatus {
 
 export interface MihomoRuntimeStatus {
   running: boolean;
+  version?: string | null;
+  binary_path?: string | null;
+  work_dir: string;
   controller_port?: number | null;
   main_proxy_port: number;
   active_channels: number;
   total_nodes: number;
+  scheduler_interval_secs: number;
   last_error?: string | null;
 }
 

@@ -474,7 +474,12 @@ export function OverviewPage({
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
               {snapshot.state.strategy_channels.map((ch) => {
                 const st = channelStatuses[ch.id];
-                const blocked = Boolean(st?.blocked_reason);
+                const isFixedMissingBlock =
+                  ch.strategy.type === "fixed" &&
+                  Boolean(st?.blocked_reason) &&
+                  (st?.blocked_reason?.toLowerCase().includes("fixed node missing") ||
+                    st?.selected_node === "REJECT");
+                const isUnhealthyWaiting = !isFixedMissingBlock && Boolean(st?.blocked_reason);
                 const strategyText =
                   ch.strategy.type === "fixed"
                     ? "固定节点"
@@ -489,15 +494,25 @@ export function OverviewPage({
                   <div
                     key={ch.id}
                     className={`rounded-lg border p-3 transition-colors ${
-                      blocked
+                      isFixedMissingBlock
                         ? "border-[var(--danger)]/40 bg-[var(--danger-soft)]/50"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-app)]/70"
+                        : isUnhealthyWaiting
+                          ? "border-[var(--warning)]/40 bg-[var(--warning-soft)]/40"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-app)]/70"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-1.5">
                         <StatusDot
-                          tone={blocked ? "danger" : ch.enabled ? "success" : "muted"}
+                          tone={
+                            isFixedMissingBlock
+                              ? "danger"
+                              : isUnhealthyWaiting
+                                ? "warning"
+                                : ch.enabled
+                                  ? "success"
+                                  : "muted"
+                          }
                         />
                         <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
                           {ch.name}
@@ -512,10 +527,16 @@ export function OverviewPage({
 
                     <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
                       <span className="truncate font-mono text-[var(--text-secondary)]">
-                        {blocked ? st?.blocked_reason : nodeShort}
+                        {isFixedMissingBlock
+                          ? st?.blocked_reason
+                          : isUnhealthyWaiting
+                            ? "暂未测得可用节点"
+                            : nodeShort}
                       </span>
-                      {blocked ? (
+                      {isFixedMissingBlock ? (
                         <Badge tone="danger">防漂移阻断</Badge>
+                      ) : isUnhealthyWaiting ? (
+                        <Badge tone="warning">待测速选优</Badge>
                       ) : (
                         <Badge tone={delayTone(st?.delay_ms)}>
                           {st?.delay_ms != null ? `${st.delay_ms}ms` : "--"}

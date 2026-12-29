@@ -483,6 +483,7 @@ mod tests {
                 },
                 strategy: ChannelStrategy::QuotaFirst {
                     min_remaining_gb: 10.0,
+                    interval_secs: 300,
                 },
                 subscription_ids: vec![],
                 keyword_filter: None,
@@ -691,6 +692,7 @@ mod tests {
                 },
                 strategy: ChannelStrategy::QuotaFirst {
                     min_remaining_gb: 10.0,
+                    interval_secs: 300,
                 },
                 subscription_ids: vec![],
                 keyword_filter: None,

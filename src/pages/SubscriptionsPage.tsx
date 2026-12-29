@@ -20,7 +20,8 @@ interface SubscriptionsPageProps {
   onRefreshSub: (subId: string) => Promise<void>;
   onDeleteSub: (subId: string) => Promise<void>;
   onSetManualQuota: (subId: string, manualQuotaGb: number | null) => Promise<void>;
-  onTriggerEvaluation: () => Promise<void>;
+  onTestAllNodesDelay: () => Promise<void>;
+  onTestSingleNodeDelay: (namespacedName: string) => Promise<number | null>;
 }
 
 export function SubscriptionsPage({
@@ -31,7 +32,8 @@ export function SubscriptionsPage({
   onRefreshSub,
   onDeleteSub,
   onSetManualQuota,
-  onTriggerEvaluation,
+  onTestAllNodesDelay,
+  onTestSingleNodeDelay,
 }: SubscriptionsPageProps) {
   const [urlModalOpen, setUrlModalOpen] = useState(false);
   const [subName, setSubName] = useState("");
@@ -48,7 +50,10 @@ export function SubscriptionsPage({
   const [nodeSearch, setNodeSearch] = useState("");
   const [filterSubId, setFilterSubId] = useState<string>("all");
   const [busySubId, setBusySubId] = useState<string | null>(null);
-  const [evaluating, setEvaluating] = useState(false);
+  const [testingAll, setTestingAll] = useState(false);
+  const [testedAllOnce, setTestedAllOnce] = useState(false);
+  const [testingNode, setTestingNode] = useState<string | null>(null);
+  const [timedOutNodes, setTimedOutNodes] = useState<Record<string, boolean>>({});
   const [submitting, setSubmitting] = useState(false);
 
   const filteredNodes = nodes.filter((n) => {
@@ -125,19 +130,21 @@ export function SubscriptionsPage({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={evaluating}
+            disabled={testingAll || nodes.length === 0}
             onClick={async () => {
-              setEvaluating(true);
+              setTestingAll(true);
               try {
-                await onTriggerEvaluation();
+                await onTestAllNodesDelay();
+                setTestedAllOnce(true);
+                setTimedOutNodes({});
               } finally {
-                setEvaluating(false);
+                setTestingAll(false);
               }
             }}
             className="btn-secondary flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
           >
-            <Gauge className={`h-3.5 w-3.5 ${evaluating ? "animate-spin" : ""}`} strokeWidth={1.75} />
-            <span>{evaluating ? "测速中..." : "触发节点评估"}</span>
+            <Gauge className={`h-3.5 w-3.5 ${testingAll ? "animate-spin" : ""}`} strokeWidth={1.75} />
+            <span>{testingAll ? "测速中..." : "全部测速"}</span>
           </button>
           <button
             type="button"
@@ -349,9 +356,39 @@ export function SubscriptionsPage({
                     <Badge tone="muted">{node.node_type.toUpperCase()}</Badge>
                   </td>
                   <td className="px-4 py-2 text-right">
-                    <Badge tone={delayTone(node.delay_ms)}>
-                      {node.delay_ms != null ? `${node.delay_ms} ms` : "未测速"}
-                    </Badge>
+                    <button
+                      type="button"
+                      disabled={testingNode === node.namespaced_name || testingAll}
+                      onClick={async () => {
+                        setTestingNode(node.namespaced_name);
+                        try {
+                          const ms = await onTestSingleNodeDelay(node.namespaced_name);
+                          setTimedOutNodes((prev) => ({
+                            ...prev,
+                            [node.namespaced_name]: ms == null,
+                          }));
+                        } finally {
+                          setTestingNode(null);
+                        }
+                      }}
+                      title="点击单节点测速"
+                      className="inline-flex cursor-pointer items-center transition-opacity hover:opacity-80 disabled:cursor-wait"
+                    >
+                      {testingNode === node.namespaced_name ? (
+                        <Badge tone="muted">
+                          <span className="inline-flex items-center gap-1">
+                            <RefreshCw className="h-3 w-3 animate-spin" strokeWidth={1.75} />
+                            <span>测速中</span>
+                          </span>
+                        </Badge>
+                      ) : node.delay_ms != null ? (
+                        <Badge tone={delayTone(node.delay_ms)}>{node.delay_ms} ms</Badge>
+                      ) : timedOutNodes[node.namespaced_name] || testedAllOnce ? (
+                        <Badge tone="danger">超时</Badge>
+                      ) : (
+                        <Badge tone="muted">未测速</Badge>
+                      )}
+                    </button>
                   </td>
                 </tr>
               ))}

@@ -241,3 +241,28 @@ export async function getMihomoStatus(): Promise<MihomoRuntimeStatus> {
   if (!isTauriRuntime()) return mockBackend.getMihomoStatus();
   return invoke<MihomoRuntimeStatus>("get_mihomo_status");
 }
+
+export async function startMihomo(): Promise<MihomoRuntimeStatus> {
+  if (!isTauriRuntime()) return mockBackend.startMihomo();
+  return invoke<MihomoRuntimeStatus>("start_mihomo");
+}
+
+export async function stopMihomo(): Promise<MihomoRuntimeStatus> {
+  if (!isTauriRuntime()) return mockBackend.stopMihomo();
+  return invoke<MihomoRuntimeStatus>("stop_mihomo");
+}
+
+export async function restartMihomo(): Promise<MihomoRuntimeStatus> {
+  if (!isTauriRuntime()) return mockBackend.restartMihomo();
+  return invoke<MihomoRuntimeStatus>("restart_mihomo");
+}
+
+export async function testAllNodesDelay(): Promise<Record<string, number>> {
+  if (!isTauriRuntime()) return mockBackend.testAllNodesDelay();
+  return invoke<Record<string, number>>("test_all_nodes_delay");
+}
+
+export async function testSingleNodeDelay(namespacedName: string): Promise<number | null> {
+  if (!isTauriRuntime()) return mockBackend.testSingleNodeDelay(namespacedName);
+  return invoke<number | null>("test_single_node_delay", { namespacedName });
+}

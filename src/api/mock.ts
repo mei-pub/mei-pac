@@ -37,6 +37,7 @@ const nextId = (prefix: string) => `${prefix}-${++mockCounter}`;
 let mockPacRevision = 3;
 let mockSysProxyActive = true;
 let mockDiscoveryStartedAt: number | null = null;
+let mockMihomoRunning = true;
 
 let mockState: PersistedState = {
   schema_version: 1,
@@ -133,7 +134,7 @@ let mockState: PersistedState = {
       name: "大流量下载",
       enabled: true,
       channel_kind: { type: "main_port" },
-      strategy: { type: "quota_first", min_remaining_gb: 20 },
+      strategy: { type: "quota_first", min_remaining_gb: 20, interval_secs: 300 },
       subscription_ids: [],
       keyword_filter: null,
     },
@@ -168,7 +169,7 @@ let mockState: PersistedState = {
         port: 17892,
         listen_policy: { type: "lan_all" },
       },
-      strategy: { type: "quota_first", min_remaining_gb: 15 },
+      strategy: { type: "quota_first", min_remaining_gb: 15, interval_secs: 300 },
       subscription_ids: ["sub-beta", "sub-delta"],
       keyword_filter: null,
     },
@@ -973,13 +974,64 @@ export const mockBackend = {
   },
 
   async getMihomoStatus(): Promise<MihomoRuntimeStatus> {
+    const intervals = mockState.strategy_channels
+      .filter((c) => c.enabled)
+      .map((c) =>
+        c.strategy.type === "fastest" || c.strategy.type === "quota_first"
+          ? c.strategy.interval_secs
+          : null,
+      )
+      .filter((v): v is number => v != null);
+    const schedulerInterval = intervals.length > 0 ? Math.min(...intervals) : 300;
     return {
-      running: true,
-      controller_port: 19090,
+      running: mockMihomoRunning,
+      version: mockMihomoRunning ? "v1.19.10" : null,
+      binary_path: "/Applications/MeiRoute.app/Contents/MacOS/mihomo",
+      work_dir: "~/Library/Application Support/MeiRoute/mihomo",
+      controller_port: mockMihomoRunning ? 19090 : null,
       main_proxy_port: mockState.settings.main_proxy_port,
       active_channels: mockState.strategy_channels.filter((c) => c.enabled).length,
       total_nodes: mockNodes.length,
+      scheduler_interval_secs: Math.min(3600, Math.max(15, schedulerInterval)),
       last_error: null,
     };
+  },
+
+  async startMihomo(): Promise<MihomoRuntimeStatus> {
+    mockMihomoRunning = true;
+    return mockBackend.getMihomoStatus();
+  },
+
+  async stopMihomo(): Promise<MihomoRuntimeStatus> {
+    mockMihomoRunning = false;
+    return mockBackend.getMihomoStatus();
+  },
+
+  async restartMihomo(): Promise<MihomoRuntimeStatus> {
+    mockMihomoRunning = true;
+    return mockBackend.getMihomoStatus();
+  },
+
+  async testAllNodesDelay(): Promise<Record<string, number>> {
+    mockMihomoRunning = true;
+    const delays: Record<string, number> = {};
+    mockNodes = mockNodes.map((n) => {
+      const next = Math.max(24, (n.delay_ms ?? 90) + Math.floor(Math.random() * 18 - 9));
+      delays[n.namespaced_name] = next;
+      return { ...n, delay_ms: next };
+    });
+    await mockBackend.triggerStrategyEvaluation();
+    return delays;
+  },
+
+  async testSingleNodeDelay(namespacedName: string): Promise<number | null> {
+    mockMihomoRunning = true;
+    let measured: number | null = null;
+    mockNodes = mockNodes.map((n) => {
+      if (n.namespaced_name !== namespacedName) return n;
+      measured = Math.max(22, (n.delay_ms ?? 85) + Math.floor(Math.random() * 16 - 8));
+      return { ...n, delay_ms: measured };
+    });
+    return measured;
   },
 };

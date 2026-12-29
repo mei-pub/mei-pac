@@ -374,9 +374,100 @@ export default function App() {
     try {
       const statuses = await api.triggerStrategyEvaluation();
       setChannelStatuses(statuses);
-      const freshNodes = await api.getUnifiedNodes();
+      const [freshNodes, coreStatus] = await Promise.all([
+        api.getUnifiedNodes(),
+        api.getMihomoStatus(),
+      ]);
       setNodes(freshNodes);
-      notify("success", "策略通道评估与节点测速完成");
+      setMihomoStatus(coreStatus);
+      if (!coreStatus.running) {
+        notify(
+          "error",
+          coreStatus.last_error
+            ? `内核未运行：${coreStatus.last_error}`
+            : "内置 Mihomo 内核未运行，请前往「设置 → 内核管理」启动",
+        );
+      } else {
+        const measuredCount = freshNodes.filter((n) => n.delay_ms != null).length;
+        notify("success", `已完成 ${measuredCount} 个节点测速并更新策略通道`);
+      }
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleTestAllNodesDelay = async () => {
+    try {
+      const delays = await api.testAllNodesDelay();
+      const [freshNodes, statuses, coreStatus] = await Promise.all([
+        api.getUnifiedNodes(),
+        api.getChannelStatuses(),
+        api.getMihomoStatus(),
+      ]);
+      setNodes(freshNodes);
+      setChannelStatuses(statuses);
+      setMihomoStatus(coreStatus);
+      const measuredCount = Object.keys(delays).length;
+      notify("success", `已完成 ${measuredCount} 个节点测速并更新策略通道`);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleTestSingleNodeDelay = async (namespacedName: string): Promise<number | null> => {
+    try {
+      const ms = await api.testSingleNodeDelay(namespacedName);
+      setNodes((prev) =>
+        prev.map((n) => (n.namespaced_name === namespacedName ? { ...n, delay_ms: ms } : n)),
+      );
+      return ms;
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  };
+
+  const handleStartMihomo = async () => {
+    try {
+      const status = await api.startMihomo();
+      setMihomoStatus(status);
+      await refreshCoreData();
+      notify("success", `内置内核已启动${status.version ? ` (${status.version})` : ""}`);
+    } catch (err) {
+      const status = await api.getMihomoStatus().catch(() => null);
+      if (status) setMihomoStatus(status);
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleStopMihomo = async () => {
+    try {
+      const status = await api.stopMihomo();
+      setMihomoStatus(status);
+      notify("info", "内置内核已停止");
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRestartMihomo = async () => {
+    try {
+      const status = await api.restartMihomo();
+      setMihomoStatus(status);
+      await refreshCoreData();
+      notify("success", `内置内核已重启${status.version ? ` (${status.version})` : ""}`);
+    } catch (err) {
+      const status = await api.getMihomoStatus().catch(() => null);
+      if (status) setMihomoStatus(status);
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRefreshMihomoStatus = async () => {
+    try {
+      const status = await api.getMihomoStatus();
+      setMihomoStatus(status);
+      notify("info", status.running ? "内核运行状态正常" : "内核当前未运行");
     } catch (err) {
       notify("error", err instanceof Error ? err.message : String(err));
     }
@@ -615,7 +706,8 @@ export default function App() {
                 onRefreshSub={handleRefreshSub}
                 onDeleteSub={handleDeleteSub}
                 onSetManualQuota={handleSetManualQuota}
-                onTriggerEvaluation={handleEvaluateChannels}
+                onTestAllNodesDelay={handleTestAllNodesDelay}
+                onTestSingleNodeDelay={handleTestSingleNodeDelay}
               />
             )}
 
@@ -636,6 +728,11 @@ export default function App() {
                 capabilities={capabilities}
                 snapshot={snapshot}
                 logDirPath={logDirPath}
+                mihomoStatus={mihomoStatus}
+                onStartMihomo={handleStartMihomo}
+                onStopMihomo={handleStopMihomo}
+                onRestartMihomo={handleRestartMihomo}
+                onRefreshMihomoStatus={handleRefreshMihomoStatus}
                 onSaveSettings={handleSaveSettings}
                 onExportJson={api.exportConfigJson}
                 onImportJson={handleImportJson}

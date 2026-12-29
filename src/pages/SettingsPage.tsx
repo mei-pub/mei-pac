@@ -15,17 +15,23 @@ import {
   Moon,
   Monitor,
   Lock,
+  Cpu,
+  Play,
+  Square,
+  RotateCw,
+  AlertTriangle,
 } from "lucide-react";
 import type {
   AppCapabilities,
   AppSettings,
   AppStateSnapshot,
   ListenPolicy,
+  MihomoRuntimeStatus,
   ThemeMode,
 } from "../types/ipc";
-import { Badge, ListenPolicyEditor, Switch } from "../components/UiPrimitives";
+import { Badge, ListenPolicyEditor, StatusDot, Switch } from "../components/UiPrimitives";
 
-type SettingsTab = "general" | "network" | "debug" | "about";
+type SettingsTab = "general" | "network" | "kernel" | "debug" | "about";
 
 interface SettingsPageProps {
   hasEmbeddedCore: boolean;
@@ -33,6 +39,11 @@ interface SettingsPageProps {
   capabilities: AppCapabilities;
   snapshot: AppStateSnapshot;
   logDirPath: string;
+  mihomoStatus?: MihomoRuntimeStatus | null;
+  onStartMihomo?: () => Promise<void>;
+  onStopMihomo?: () => Promise<void>;
+  onRestartMihomo?: () => Promise<void>;
+  onRefreshMihomoStatus?: () => Promise<void>;
   onSaveSettings: (settings: AppSettings) => Promise<void>;
   onExportJson: () => Promise<string>;
   onImportJson: (json: string) => Promise<void>;
@@ -46,6 +57,11 @@ export function SettingsPage({
   capabilities,
   snapshot,
   logDirPath,
+  mihomoStatus,
+  onStartMihomo,
+  onStopMihomo,
+  onRestartMihomo,
+  onRefreshMihomoStatus,
   onSaveSettings,
   onExportJson,
   onImportJson,
@@ -63,6 +79,9 @@ export function SettingsPage({
   const [copiedLogPath, setCopiedLogPath] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [checkingConflict, setCheckingConflict] = useState(false);
+  const [kernelBusy, setKernelBusy] = useState<"start" | "stop" | "restart" | "refresh" | null>(
+    null,
+  );
 
   useEffect(() => {
     setDraft(snapshot.state.settings);
@@ -126,6 +145,7 @@ export function SettingsPage({
   const tabs: { id: SettingsTab; label: string; icon: typeof Sliders }[] = [
     { id: "general", label: "常规与启动", icon: Sliders },
     { id: "network", label: "监听与备份", icon: Network },
+    ...(hasEmbeddedCore ? [{ id: "kernel" as const, label: "内核管理", icon: Cpu }] : []),
     { id: "debug", label: "日志与调试", icon: FileText },
     { id: "about", label: "更新与关于", icon: Info },
   ];
@@ -393,6 +413,184 @@ export function SettingsPage({
               >
                 导入并覆盖当前配置
               </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* Tab 2.5: Mihomo Kernel Management (MeiRoute only) */}
+      {tab === "kernel" && hasEmbeddedCore && (
+        <div className="space-y-4 text-xs">
+          <section className="surface-card space-y-4 rounded-xl p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <StatusDot tone={mihomoStatus?.running ? "success" : "danger"} />
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                      内置 Mihomo 路由内核
+                    </h3>
+                    <Badge tone={mihomoStatus?.running ? "success" : "danger"}>
+                      {mihomoStatus?.running ? "运行中" : "已停止"}
+                    </Badge>
+                    {mihomoStatus?.version && (
+                      <Badge tone="primary">{mihomoStatus.version}</Badge>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    负责多订阅节点池管理、策略通道调度与代理端口转发，控制接口仅监听本地回环。
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {!mihomoStatus?.running ? (
+                  <button
+                    type="button"
+                    disabled={kernelBusy !== null || !onStartMihomo}
+                    onClick={async () => {
+                      if (!onStartMihomo) return;
+                      setKernelBusy("start");
+                      try {
+                        await onStartMihomo();
+                      } finally {
+                        setKernelBusy(null);
+                      }
+                    }}
+                    className="btn-primary flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+                  >
+                    <Play className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    <span>{kernelBusy === "start" ? "启动中..." : "启动内核"}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={kernelBusy !== null || !onStopMihomo}
+                    onClick={async () => {
+                      if (!onStopMihomo) return;
+                      setKernelBusy("stop");
+                      try {
+                        await onStopMihomo();
+                      } finally {
+                        setKernelBusy(null);
+                      }
+                    }}
+                    className="btn-secondary flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--danger)]"
+                  >
+                    <Square className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    <span>{kernelBusy === "stop" ? "停止中..." : "停止内核"}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={kernelBusy !== null || !onRestartMihomo}
+                  onClick={async () => {
+                    if (!onRestartMihomo) return;
+                    setKernelBusy("restart");
+                    try {
+                      await onRestartMihomo();
+                    } finally {
+                      setKernelBusy(null);
+                    }
+                  }}
+                  className="btn-secondary flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+                >
+                  <RotateCw
+                    className={`h-3.5 w-3.5 ${kernelBusy === "restart" ? "animate-spin" : ""}`}
+                    strokeWidth={1.75}
+                  />
+                  <span>{kernelBusy === "restart" ? "重启中..." : "重启内核"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={kernelBusy !== null || !onRefreshMihomoStatus}
+                  onClick={async () => {
+                    if (!onRefreshMihomoStatus) return;
+                    setKernelBusy("refresh");
+                    try {
+                      await onRefreshMihomoStatus();
+                    } finally {
+                      setKernelBusy(null);
+                    }
+                  }}
+                  className="btn-secondary flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${kernelBusy === "refresh" ? "animate-spin" : ""}`}
+                    strokeWidth={1.75}
+                  />
+                  <span>刷新状态</span>
+                </button>
+              </div>
+            </div>
+
+            {mihomoStatus?.last_error && (
+              <div className="flex items-start gap-2 rounded-lg border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-3 py-2.5 text-[11px] text-[var(--danger)]">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                <div className="min-w-0 break-all">
+                  <p className="font-semibold">最近内核异常</p>
+                  <p className="mt-0.5 font-mono">{mihomoStatus.last_error}</p>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3">
+                <p className="text-[11px] text-[var(--text-muted)]">内核版本</p>
+                <p className="mt-1 font-mono font-semibold text-[var(--text-primary)]">
+                  {mihomoStatus?.version ?? (mihomoStatus?.running ? "已运行" : "未启动")}
+                </p>
+              </div>
+              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3">
+                <p className="text-[11px] text-[var(--text-muted)]">Controller 回环接口</p>
+                <p className="mt-1 font-mono font-semibold text-[var(--text-primary)]">
+                  {mihomoStatus?.controller_port
+                    ? `127.0.0.1:${mihomoStatus.controller_port}`
+                    : "未监听"}
+                </p>
+              </div>
+              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3">
+                <p className="text-[11px] text-[var(--text-muted)]">主代理路由端口</p>
+                <p className="mt-1 font-mono font-semibold text-[var(--text-primary)]">
+                  :{mihomoStatus?.main_proxy_port ?? snapshot.state.settings.main_proxy_port}
+                </p>
+              </div>
+              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3">
+                <p className="text-[11px] text-[var(--text-muted)]">活跃通道 / 节点池</p>
+                <p className="mt-1 font-mono font-semibold text-[var(--text-primary)]">
+                  {mihomoStatus?.active_channels ?? 0} 通道 · {mihomoStatus?.total_nodes ?? 0} 节点
+                </p>
+              </div>
+            </div>
+
+            <div className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
+                <span className="text-[11px] text-[var(--text-muted)]">自动探测调度周期</span>
+                <span className="font-mono text-[11px] font-medium text-[var(--text-primary)]">
+                  每 {mihomoStatus?.scheduler_interval_secs ?? 300}s 自动调度探测
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
+                <span className="text-[11px] text-[var(--text-muted)]">内核二进制路径</span>
+                <span className="max-w-full truncate font-mono text-[11px] text-[var(--text-secondary)]">
+                  {mihomoStatus?.binary_path ?? "未检测到内核二进制文件"}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
+                <span className="text-[11px] text-[var(--text-muted)]">工作目录</span>
+                <span className="max-w-full truncate font-mono text-[11px] text-[var(--text-secondary)]">
+                  {mihomoStatus?.work_dir || "--"}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 rounded-lg bg-[var(--success-soft)] px-3 py-2 text-[11px] text-[var(--text-primary)]">
+              <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--success)]" strokeWidth={1.75} />
+              <span>
+                安全红线：Controller API 始终仅绑定 <code className="font-mono font-semibold">127.0.0.1</code> + 启动随机密钥，不会暴露至局域网。
+              </span>
             </div>
           </section>
         </div>

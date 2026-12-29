@@ -10,6 +10,8 @@ import {
   Sliders,
   Network,
   Save,
+  Clock,
+  Gauge,
 } from "lucide-react";
 import type {
   AppSettings,
@@ -144,7 +146,8 @@ export function StrategyChannelsPage({
           : { type: "loopback_only" },
       strategyType: st.type,
       toleranceMs: st.type === "fastest" ? String(st.tolerance_ms) : "50",
-      intervalSecs: st.type === "fastest" ? String(st.interval_secs) : "300",
+      intervalSecs:
+        st.type === "fastest" || st.type === "quota_first" ? String(st.interval_secs ?? 300) : "300",
       minRemainingGb: st.type === "quota_first" ? String(st.min_remaining_gb) : "15",
       fixedSubId: st.type === "fixed" ? st.node_ref.subscription_id : nodes[0]?.subscription_id ?? "",
       fixedNodeName: st.type === "fixed" ? st.node_ref.node_name : nodes[0]?.original_name ?? "",
@@ -177,17 +180,24 @@ export function StrategyChannelsPage({
 
   const handleSaveDraft = async () => {
     if (!draft || !draft.name.trim()) return;
+    const clampInterval = (raw: string) => {
+      const parsed = Number.parseInt(raw, 10);
+      if (!Number.isFinite(parsed)) return 300;
+      return Math.min(3600, Math.max(15, parsed));
+    };
+
     let strategy: ChannelStrategy;
     if (draft.strategyType === "fastest") {
       strategy = {
         type: "fastest",
         tolerance_ms: Math.max(0, Number(draft.toleranceMs) || 50),
-        interval_secs: Math.max(30, Number(draft.intervalSecs) || 300),
+        interval_secs: clampInterval(draft.intervalSecs),
       };
     } else if (draft.strategyType === "quota_first") {
       strategy = {
         type: "quota_first",
         min_remaining_gb: Math.max(0, Number(draft.minRemainingGb) || 10),
+        interval_secs: clampInterval(draft.intervalSecs),
       };
     } else {
       if (!draft.fixedSubId || !draft.fixedNodeName) {
@@ -278,9 +288,23 @@ export function StrategyChannelsPage({
     });
   };
 
+  const handleTriggerEvaluate = async () => {
+    setEvaluating(true);
+    try {
+      await onEvaluateChannels();
+    } finally {
+      setEvaluating(false);
+    }
+  };
+
   const renderChannelCard = (ch: StrategyChannel) => {
     const st = channelStatuses[ch.id];
-    const blocked = Boolean(st?.blocked_reason);
+    const isFixedMissingBlock =
+      ch.strategy.type === "fixed" &&
+      Boolean(st?.blocked_reason) &&
+      (st?.blocked_reason?.toLowerCase().includes("fixed node missing") ||
+        st?.selected_node === "REJECT");
+    const isUnhealthyWaiting = !isFixedMissingBlock && Boolean(st?.blocked_reason);
     const nodeShort = st?.selected_node ? st.selected_node.split("::").pop() : "待评估";
     const subNames = ch.subscription_ids
       .map((id) => subscriptions.find((s) => s.id === id)?.name ?? id)
@@ -293,18 +317,37 @@ export function StrategyChannelsPage({
           ? { label: `速度优先 (${ch.strategy.tolerance_ms}ms)`, tone: "primary" as const }
           : { label: `余量优先 (≥${ch.strategy.min_remaining_gb}GB)`, tone: "success" as const };
 
+    const scheduleInterval =
+      ch.strategy.type === "fastest" || ch.strategy.type === "quota_first"
+        ? ch.strategy.interval_secs ?? 300
+        : null;
+
     return (
       <div
         key={ch.id}
         className={`surface-card surface-card-hover flex flex-col justify-between rounded-xl p-4 ${
-          blocked ? "border-[var(--danger)]/50" : ""
+          isFixedMissingBlock
+            ? "border-[var(--danger)]/50"
+            : isUnhealthyWaiting
+              ? "border-[var(--warning)]/40"
+              : ""
         } ${ch.enabled ? "" : "opacity-60"}`}
       >
         <div>
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-1.5">
-                <StatusDot tone={blocked ? "danger" : ch.enabled ? "success" : "muted"} />
+                <StatusDot
+                  tone={
+                    isFixedMissingBlock
+                      ? "danger"
+                      : isUnhealthyWaiting
+                        ? "warning"
+                        : ch.enabled
+                          ? "success"
+                          : "muted"
+                  }
+                />
                 <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
                   {ch.name}
                 </span>
@@ -327,26 +370,57 @@ export function StrategyChannelsPage({
           {/* Live runtime node & delay */}
           <div
             className={`mt-3 flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs ${
-              blocked ? "bg-[var(--danger-soft)]" : "bg-[var(--bg-app)]"
+              isFixedMissingBlock
+                ? "bg-[var(--danger-soft)]"
+                : isUnhealthyWaiting
+                  ? "bg-[var(--warning-soft)]"
+                  : "bg-[var(--bg-app)]"
             }`}
           >
             <div className="flex min-w-0 items-center gap-1.5">
-              {blocked && (
+              {isFixedMissingBlock && (
                 <AlertTriangle
                   className="h-3.5 w-3.5 shrink-0 text-[var(--danger)]"
                   strokeWidth={1.75}
                 />
               )}
+              {isUnhealthyWaiting && (
+                <Gauge
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--warning)]"
+                  strokeWidth={1.75}
+                />
+              )}
               <span
                 className={`truncate font-mono ${
-                  blocked ? "font-medium text-[var(--danger)]" : "text-[var(--text-primary)]"
+                  isFixedMissingBlock
+                    ? "font-medium text-[var(--danger)]"
+                    : isUnhealthyWaiting
+                      ? "font-medium text-[var(--warning)]"
+                      : "text-[var(--text-primary)]"
                 }`}
               >
-                {blocked ? st?.blocked_reason : nodeShort}
+                {isFixedMissingBlock
+                  ? st?.blocked_reason
+                  : isUnhealthyWaiting
+                    ? "暂未测得可用节点"
+                    : nodeShort}
               </span>
             </div>
-            {blocked ? (
+            {isFixedMissingBlock ? (
               <Badge tone="danger">防漂移阻断</Badge>
+            ) : isUnhealthyWaiting ? (
+              <button
+                type="button"
+                disabled={evaluating}
+                onClick={handleTriggerEvaluate}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--warning)]/40 bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--warning)] transition-colors hover:bg-[var(--warning-soft)]"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${evaluating ? "animate-spin" : ""}`}
+                  strokeWidth={1.75}
+                />
+                <span>立即测速选优</span>
+              </button>
             ) : (
               <Badge tone={delayTone(st?.delay_ms)}>
                 {st?.delay_ms != null ? `${st.delay_ms}ms` : "--"}
@@ -354,7 +428,7 @@ export function StrategyChannelsPage({
             )}
           </div>
 
-          {/* Subscription filter chips & keyword */}
+          {/* Subscription filter chips, keyword & schedule interval */}
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px]">
             {subNames.length > 0 ? (
               subNames.map((name) => (
@@ -366,6 +440,12 @@ export function StrategyChannelsPage({
               <Badge tone="muted">全部订阅节点池</Badge>
             )}
             {ch.keyword_filter && <Badge tone="primary">过滤: {ch.keyword_filter}</Badge>}
+            {scheduleInterval != null && (
+              <span className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-app)] px-2 py-0.5 text-[11px] text-[var(--text-muted)]">
+                <Clock className="h-3 w-3" strokeWidth={1.75} />
+                <span>每 {scheduleInterval}s 自动调度探测</span>
+              </span>
+            )}
           </div>
         </div>
 
@@ -454,21 +534,14 @@ export function StrategyChannelsPage({
           <button
             type="button"
             disabled={evaluating}
-            onClick={async () => {
-              setEvaluating(true);
-              try {
-                await onEvaluateChannels();
-              } finally {
-                setEvaluating(false);
-              }
-            }}
+            onClick={handleTriggerEvaluate}
             className="btn-secondary flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${evaluating ? "animate-spin" : ""}`}
               strokeWidth={1.75}
             />
-            <span>立即重测</span>
+            <span>{evaluating ? "测速选优中..." : "立即测速并选优"}</span>
           </button>
 
           <button
@@ -640,40 +713,99 @@ export function StrategyChannelsPage({
 
             {/* Strategy Specific Fields */}
             {draft.strategyType === "fastest" && (
-              <div className="grid grid-cols-2 gap-3 rounded-lg bg-[var(--bg-app)] p-3">
-                <div>
-                  <label className="mb-1 block text-[var(--text-secondary)]">延迟容差 (ms)</label>
-                  <input
-                    type="number"
-                    value={draft.toleranceMs}
-                    onChange={(e) => setDraft({ ...draft, toleranceMs: e.target.value })}
-                    className="app-input w-full rounded-lg px-2.5 py-1.5 font-mono"
-                  />
+              <div className="space-y-3 rounded-lg bg-[var(--bg-app)] p-3">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="mb-1 block text-[var(--text-secondary)]">延迟容差 (ms)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={draft.toleranceMs}
+                      onChange={(e) => setDraft({ ...draft, toleranceMs: e.target.value })}
+                      className="app-input w-full rounded-lg px-2.5 py-1.5 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[var(--text-secondary)]">
+                      自动探测调度周期 (秒)
+                    </label>
+                    <input
+                      type="number"
+                      min={15}
+                      max={3600}
+                      value={draft.intervalSecs}
+                      onChange={(e) => setDraft({ ...draft, intervalSecs: e.target.value })}
+                      className="app-input w-full rounded-lg px-2.5 py-1.5 font-mono"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="mb-1 block text-[var(--text-secondary)]">重测周期 (秒)</label>
-                  <input
-                    type="number"
-                    value={draft.intervalSecs}
-                    onChange={(e) => setDraft({ ...draft, intervalSecs: e.target.value })}
-                    className="app-input w-full rounded-lg px-2.5 py-1.5 font-mono"
-                  />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-[var(--text-muted)]">快捷周期：</span>
+                  {[60, 180, 300, 600].map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => setDraft({ ...draft, intervalSecs: String(sec) })}
+                      className={`cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                        Number(draft.intervalSecs) === sec
+                          ? "border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                      }`}
+                    >
+                      {sec}s
+                    </button>
+                  ))}
                 </div>
               </div>
             )}
 
             {draft.strategyType === "quota_first" && (
-              <div className="rounded-lg bg-[var(--bg-app)] p-3">
-                <label className="mb-1 block text-[var(--text-secondary)]">
-                  最低剩余流量门槛 (GB)
-                </label>
-                <input
-                  type="number"
-                  step="0.5"
-                  value={draft.minRemainingGb}
-                  onChange={(e) => setDraft({ ...draft, minRemainingGb: e.target.value })}
-                  className="app-input w-36 rounded-lg px-2.5 py-1.5 font-mono"
-                />
+              <div className="space-y-3 rounded-lg bg-[var(--bg-app)] p-3">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="mb-1 block text-[var(--text-secondary)]">
+                      最低剩余流量门槛 (GB)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={0}
+                      value={draft.minRemainingGb}
+                      onChange={(e) => setDraft({ ...draft, minRemainingGb: e.target.value })}
+                      className="app-input w-full rounded-lg px-2.5 py-1.5 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[var(--text-secondary)]">
+                      自动探测调度周期 (秒)
+                    </label>
+                    <input
+                      type="number"
+                      min={15}
+                      max={3600}
+                      value={draft.intervalSecs}
+                      onChange={(e) => setDraft({ ...draft, intervalSecs: e.target.value })}
+                      className="app-input w-full rounded-lg px-2.5 py-1.5 font-mono"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-[var(--text-muted)]">快捷周期：</span>
+                  {[60, 180, 300, 600].map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => setDraft({ ...draft, intervalSecs: String(sec) })}
+                      className={`cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                        Number(draft.intervalSecs) === sec
+                          ? "border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                      }`}
+                    >
+                      {sec}s
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 

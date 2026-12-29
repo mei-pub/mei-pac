@@ -24,14 +24,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "core-mihomo")]
 use crate::core_mihomo::{
-    build_unified_node_pool, generate_controller_secret, generate_mihomo_config,
-    ChannelRuntimeStatus, MihomoController, StrategyScheduler, SubscriptionRecord,
-    SubscriptionUserinfo, UnifiedNodePool,
+    build_unified_node_pool, compute_scheduler_interval_secs, generate_controller_secret,
+    generate_mihomo_config, ChannelRuntimeStatus, MihomoController, SchedulerConfig,
+    StrategyScheduler, SubscriptionRecord, SubscriptionUserinfo, UnifiedNodePool,
 };
 #[cfg(feature = "core-mihomo")]
 use crate::model::ChannelKind;
 #[cfg(feature = "core-mihomo")]
 use std::collections::HashMap;
+#[cfg(feature = "core-mihomo")]
+use std::time::Duration;
 
 #[cfg(feature = "core-mihomo")]
 const SUBSCRIPTIONS_FILE_NAME: &str = "subscriptions.json";
@@ -115,10 +117,14 @@ pub struct UnifiedNodeInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MihomoRuntimeStatus {
     pub running: bool,
+    pub version: Option<String>,
+    pub binary_path: Option<String>,
+    pub work_dir: String,
     pub controller_port: Option<u16>,
     pub main_proxy_port: u16,
     pub active_channels: usize,
     pub total_nodes: usize,
+    pub scheduler_interval_secs: u64,
     pub last_error: Option<String>,
 }
 
@@ -129,8 +135,10 @@ pub struct MihomoRuntimeState {
     pub scheduler: StdMutex<Option<Arc<StrategyScheduler>>>,
     pub controller_port: StdRwLock<Option<u16>>,
     pub controller_secret: String,
+    pub version: StdRwLock<Option<String>>,
+    pub binary_path: StdRwLock<Option<String>>,
     pub last_error: StdRwLock<Option<String>>,
-    pub node_delays: StdRwLock<HashMap<String, u32>>,
+    pub node_delays: Arc<StdRwLock<HashMap<String, u32>>>,
 }
 
 #[cfg(feature = "core-mihomo")]
@@ -142,10 +150,113 @@ impl MihomoRuntimeState {
             scheduler: StdMutex::new(None),
             controller_port: StdRwLock::new(None),
             controller_secret: generate_controller_secret(),
+            version: StdRwLock::new(None),
+            binary_path: StdRwLock::new(
+                resolve_mihomo_binary().map(|p| p.to_string_lossy().to_string()),
+            ),
             last_error: StdRwLock::new(None),
-            node_delays: StdRwLock::new(HashMap::new()),
+            node_delays: Arc::new(StdRwLock::new(HashMap::new())),
         }
     }
+}
+
+#[cfg(feature = "core-mihomo")]
+fn mihomo_target_triple() -> &'static str {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        "aarch64-apple-darwin"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        "x86_64-apple-darwin"
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        "x86_64-pc-windows-msvc"
+    }
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        "aarch64-pc-windows-msvc"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        "x86_64-unknown-linux-gnu"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        "aarch64-unknown-linux-gnu"
+    }
+}
+
+#[cfg(feature = "core-mihomo")]
+pub fn resolve_mihomo_binary() -> Option<PathBuf> {
+    let exe_suffix = if cfg!(target_os = "windows") {
+        ".exe"
+    } else {
+        ""
+    };
+    let plain_name = format!("mihomo{exe_suffix}");
+    let triple_name = format!("mihomo-{}{exe_suffix}", mihomo_target_triple());
+
+    // 1. Next to current executable (Tauri externalBin bundled location)
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            for candidate_name in [&plain_name, &triple_name] {
+                let candidate = exe_dir.join(candidate_name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
+    // 2. Dev mode fallback: src-tauri/binaries/mihomo-<target_triple>[.exe]
+    let dev_candidates = [
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("binaries")
+            .join(&triple_name),
+        PathBuf::from("src-tauri").join("binaries").join(&triple_name),
+        PathBuf::from("binaries").join(&triple_name),
+    ];
+    for candidate in dev_candidates {
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    // 3. Final fallback: search PATH
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(&plain_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    None
+}
+
+#[cfg(feature = "core-mihomo")]
+pub fn pick_free_loopback_port(preferred: u16) -> u16 {
+    if preferred > 0 {
+        for offset in 0..30u16 {
+            let Some(port) = preferred.checked_add(offset) else {
+                break;
+            };
+            if port == 0 {
+                continue;
+            }
+            if std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
+                return port;
+            }
+        }
+    }
+
+    std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .and_then(|l| l.local_addr())
+        .map(|addr| addr.port())
+        .unwrap_or_else(|_| preferred.max(19090))
 }
 
 pub struct AppState {
@@ -233,7 +344,7 @@ impl AppState {
         #[cfg(feature = "core-mihomo")]
         let mihomo = MihomoRuntimeState::new(load_subscriptions(&data_dir));
 
-        Ok(Arc::new(Self {
+        let state = Arc::new(Self {
             data_dir,
             log_dir,
             storage,
@@ -245,7 +356,14 @@ impl AppState {
             discovery: StdMutex::new(None),
             #[cfg(feature = "core-mihomo")]
             mihomo,
-        }))
+        });
+
+        #[cfg(feature = "core-mihomo")]
+        {
+            let _ = state.start_mihomo().await;
+        }
+
+        Ok(state)
     }
 
     pub fn persisted_clone(&self) -> PersistedState {
@@ -558,7 +676,10 @@ impl AppState {
         Ok(self.snapshot())
     }
 
-    pub async fn save_settings(&self, settings: AppSettings) -> Result<AppStateSnapshot, String> {
+    pub async fn save_settings(
+        self: &Arc<Self>,
+        settings: AppSettings,
+    ) -> Result<AppStateSnapshot, String> {
         let old_settings = self.persisted_clone().settings;
         let need_pac_rebind = old_settings.pac_port != settings.pac_port
             || old_settings.pac_listen_policy != settings.pac_listen_policy;
@@ -782,7 +903,198 @@ impl AppState {
     }
 
     #[cfg(feature = "core-mihomo")]
-    pub async fn reload_mihomo_if_running(&self) -> Result<(), String> {
+    pub async fn start_mihomo(self: &Arc<Self>) -> Result<MihomoRuntimeStatus, String> {
+        {
+            let running = self
+                .mihomo
+                .controller
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_some();
+            if running {
+                return Ok(self.mihomo_status());
+            }
+        }
+
+        let Some(binary_path) = resolve_mihomo_binary() else {
+            let msg = "未找到 Mihomo 内核二进制文件，请确认已内置或放入 PATH".to_string();
+            *self
+                .mihomo
+                .last_error
+                .write()
+                .unwrap_or_else(|p| p.into_inner()) = Some(msg.clone());
+            return Err(msg);
+        };
+
+        let binary_path_str = binary_path.to_string_lossy().to_string();
+        *self
+            .mihomo
+            .binary_path
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = Some(binary_path_str);
+
+        let pool = self.unified_pool();
+        let state = self.persisted_clone();
+        let groups = self.merged_groups(&state);
+        let controller_port = pick_free_loopback_port(19090);
+
+        let yaml = match generate_mihomo_config(
+            &pool,
+            &state.strategy_channels,
+            &groups,
+            state.settings.main_proxy_port,
+            state.settings.main_proxy_listen_policy.clone(),
+            controller_port,
+            &self.mihomo.controller_secret,
+        ) {
+            Ok(yaml) => yaml,
+            Err(err) => {
+                let msg = err.to_string();
+                *self
+                    .mihomo
+                    .last_error
+                    .write()
+                    .unwrap_or_else(|p| p.into_inner()) = Some(msg.clone());
+                return Err(msg);
+            }
+        };
+
+        let mihomo_dir = self.data_dir.join("mihomo");
+        if let Err(err) = std::fs::create_dir_all(&mihomo_dir) {
+            let msg = format!("failed to create mihomo work dir: {err}");
+            *self
+                .mihomo
+                .last_error
+                .write()
+                .unwrap_or_else(|p| p.into_inner()) = Some(msg.clone());
+            return Err(msg);
+        }
+
+        let config_path = mihomo_dir.join("config.yaml");
+        if let Err(err) = std::fs::write(&config_path, yaml) {
+            let msg = format!("failed to write mihomo config: {err}");
+            *self
+                .mihomo
+                .last_error
+                .write()
+                .unwrap_or_else(|p| p.into_inner()) = Some(msg.clone());
+            return Err(msg);
+        }
+
+        let controller = match MihomoController::start(
+            &binary_path,
+            &mihomo_dir,
+            &config_path,
+            controller_port,
+            self.mihomo.controller_secret.clone(),
+            Duration::from_secs(10),
+        )
+        .await
+        {
+            Ok(ctrl) => Arc::new(ctrl),
+            Err(err) => {
+                let msg = err.to_string();
+                *self
+                    .mihomo
+                    .last_error
+                    .write()
+                    .unwrap_or_else(|p| p.into_inner()) = Some(msg.clone());
+                return Err(msg);
+            }
+        };
+
+        let version = controller.get_version().await.ok();
+        let interval_secs = compute_scheduler_interval_secs(&state.strategy_channels);
+        let scheduler = Arc::new(StrategyScheduler::start_with_shared_delays(
+            Arc::clone(&controller),
+            pool.clone(),
+            state.strategy_channels.clone(),
+            SchedulerConfig {
+                tick_interval: Duration::from_secs(interval_secs),
+                ..Default::default()
+            },
+            Arc::clone(&self.mihomo.node_delays),
+        ));
+
+        {
+            *self
+                .mihomo
+                .controller_port
+                .write()
+                .unwrap_or_else(|p| p.into_inner()) = Some(controller_port);
+            *self
+                .mihomo
+                .version
+                .write()
+                .unwrap_or_else(|p| p.into_inner()) = version;
+            *self
+                .mihomo
+                .last_error
+                .write()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+            *self
+                .mihomo
+                .controller
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(controller);
+            *self
+                .mihomo
+                .scheduler
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&scheduler));
+        }
+
+        // Trigger an initial non-blocking evaluation so latencies and optimal nodes populate immediately.
+        let sched_bg = Arc::clone(&scheduler);
+        tokio::spawn(async move {
+            let _ = sched_bg.evaluate_now().await;
+        });
+
+        Ok(self.mihomo_status())
+    }
+
+    #[cfg(feature = "core-mihomo")]
+    pub fn stop_mihomo(&self) -> MihomoRuntimeStatus {
+        if let Some(sched) = self
+            .mihomo
+            .scheduler
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            drop(sched);
+        }
+        if let Some(ctrl) = self
+            .mihomo
+            .controller
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            let _ = ctrl.stop();
+        }
+        *self
+            .mihomo
+            .controller_port
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+        *self
+            .mihomo
+            .version
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+
+        self.mihomo_status()
+    }
+
+    #[cfg(feature = "core-mihomo")]
+    pub async fn restart_mihomo(self: &Arc<Self>) -> Result<MihomoRuntimeStatus, String> {
+        self.stop_mihomo();
+        self.start_mihomo().await
+    }
+
+    #[cfg(feature = "core-mihomo")]
+    pub async fn reload_mihomo_if_running(self: &Arc<Self>) -> Result<(), String> {
         let controller = {
             self.mihomo
                 .controller
@@ -798,49 +1110,62 @@ impl AppState {
                 .clone()
         };
 
+        let Some(ctrl) = controller else {
+            if resolve_mihomo_binary().is_some() {
+                let _ = self.start_mihomo().await?;
+            }
+            return Ok(());
+        };
+
         let pool = self.unified_pool();
         let state = self.persisted_clone();
         let groups = self.merged_groups(&state);
 
-        if let Some(sched) = scheduler {
+        if let Some(sched) = &scheduler {
             sched
                 .update_inputs(pool.clone(), state.strategy_channels.clone())
                 .await;
         }
 
-        if let Some(ctrl) = controller {
-            let controller_port = ctrl.controller_port();
-            let yaml = generate_mihomo_config(
-                &pool,
-                &state.strategy_channels,
-                &groups,
-                state.settings.main_proxy_port,
-                state.settings.main_proxy_listen_policy.clone(),
-                controller_port,
-                &self.mihomo.controller_secret,
-            )
-            .map_err(|e| e.to_string())?;
+        let controller_port = ctrl.controller_port();
+        let yaml = generate_mihomo_config(
+            &pool,
+            &state.strategy_channels,
+            &groups,
+            state.settings.main_proxy_port,
+            state.settings.main_proxy_listen_policy.clone(),
+            controller_port,
+            &self.mihomo.controller_secret,
+        )
+        .map_err(|e| e.to_string())?;
 
-            let mihomo_dir = self.data_dir.join("mihomo");
-            std::fs::create_dir_all(&mihomo_dir)
-                .map_err(|e| format!("failed to create mihomo work dir: {e}"))?;
-            let config_path = mihomo_dir.join("config.yaml");
-            std::fs::write(&config_path, yaml)
-                .map_err(|e| format!("failed to write mihomo config: {e}"))?;
+        let mihomo_dir = self.data_dir.join("mihomo");
+        std::fs::create_dir_all(&mihomo_dir)
+            .map_err(|e| format!("failed to create mihomo work dir: {e}"))?;
+        let config_path = mihomo_dir.join("config.yaml");
+        std::fs::write(&config_path, yaml)
+            .map_err(|e| format!("failed to write mihomo config: {e}"))?;
 
-            if let Err(err) = ctrl.reload_config(&config_path).await {
-                *self
-                    .mihomo
-                    .last_error
-                    .write()
-                    .unwrap_or_else(|p| p.into_inner()) = Some(err.to_string());
-                return Err(err.to_string());
-            }
+        if let Err(err) = ctrl.reload_config(&config_path).await {
             *self
                 .mihomo
                 .last_error
                 .write()
-                .unwrap_or_else(|p| p.into_inner()) = None;
+                .unwrap_or_else(|p| p.into_inner()) = Some(err.to_string());
+            return Err(err.to_string());
+        }
+        *self
+            .mihomo
+            .last_error
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+
+        if let Some(sched) = scheduler {
+            if !pool.nodes.is_empty() {
+                tokio::spawn(async move {
+                    let _ = sched.evaluate_now().await;
+                });
+            }
         }
 
         Ok(())
@@ -848,17 +1173,38 @@ impl AppState {
 
     #[cfg(feature = "core-mihomo")]
     pub fn mihomo_status(&self) -> MihomoRuntimeStatus {
-        let running = self
+        let controller_guard = self
             .mihomo
             .controller
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .is_some();
+            .unwrap_or_else(|p| p.into_inner());
+        let running = controller_guard.is_some();
+        let ctrl_binary = controller_guard
+            .as_ref()
+            .and_then(|c| c.binary_path())
+            .map(|p| p.to_string_lossy().to_string());
+        drop(controller_guard);
+
         let controller_port = *self
             .mihomo
             .controller_port
             .read()
             .unwrap_or_else(|p| p.into_inner());
+        let version = self
+            .mihomo
+            .version
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let binary_path = ctrl_binary.or_else(|| {
+            self.mihomo
+                .binary_path
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        });
+        let work_dir = self.data_dir.join("mihomo").to_string_lossy().to_string();
+
         let state = self.persisted_clone();
         let active_channels = state
             .strategy_channels
@@ -866,6 +1212,14 @@ impl AppState {
             .filter(|c| c.enabled)
             .count();
         let total_nodes = self.unified_pool().nodes.len();
+        let scheduler_interval_secs = self
+            .mihomo
+            .scheduler
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|s| s.interval_secs())
+            .unwrap_or_else(|| compute_scheduler_interval_secs(&state.strategy_channels));
         let last_error = self
             .mihomo
             .last_error
@@ -875,10 +1229,14 @@ impl AppState {
 
         MihomoRuntimeStatus {
             running,
+            version,
+            binary_path,
+            work_dir,
             controller_port,
             main_proxy_port: state.settings.main_proxy_port,
             active_channels,
             total_nodes,
+            scheduler_interval_secs,
             last_error,
         }
     }
@@ -1049,6 +1407,10 @@ mod tests {
 
         let mut initial = PersistedState::default();
         initial.settings.pac_port = 0; // ephemeral port for isolated test
+        #[cfg(feature = "core-mihomo")]
+        {
+            initial.settings.main_proxy_port = pick_free_loopback_port(0);
+        }
         Storage::new(&data_dir).save(&initial).unwrap();
 
         let app_state = AppState::initialize(data_dir, log_dir)
@@ -1344,10 +1706,12 @@ proxies:
         assert_eq!(pool.nodes.len(), 1);
         assert_eq!(pool.nodes[0].namespaced_name, "sub_sub1::Tokyo 01");
 
-        let status = state.mihomo_status();
+        let status = state.stop_mihomo();
         assert!(!status.running);
         assert_eq!(status.total_nodes, 1);
         assert_eq!(status.active_channels, 1);
+        assert!(!status.work_dir.is_empty());
+        assert!(status.scheduler_interval_secs >= 15);
 
         state.shutdown_cleanup();
         let _ = std::fs::remove_dir_all(tmp_dir);
