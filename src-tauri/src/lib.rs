@@ -141,6 +141,21 @@ fn setup_tray(app: &AppHandle, app_state: Arc<AppState>) -> tauri::Result<()> {
             _ => {}
         });
 
+    #[cfg(target_os = "macos")]
+    {
+        #[cfg(feature = "core-mihomo")]
+        const TRAY_ICON_BYTES: &[u8] = include_bytes!("../icons-meiroute/tray-meiroute.png");
+        #[cfg(not(feature = "core-mihomo"))]
+        const TRAY_ICON_BYTES: &[u8] = include_bytes!("../icons/tray-mei-pac.png");
+
+        if let Ok(tray_icon) = tauri::image::Image::from_bytes(TRAY_ICON_BYTES) {
+            builder = builder.icon(tray_icon).icon_as_template(true);
+        } else if let Some(icon) = app.default_window_icon() {
+            builder = builder.icon(icon.clone());
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }
