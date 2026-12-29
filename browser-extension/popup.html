@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mei Smart Helper</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <img src="icons/icon32.png" alt="Mei" class="brand-icon" width="20" height="20" />
+        <div class="brand-text">
+          <span class="brand-title">Mei Smart Helper</span>
+          <span id="proxyModeTag" class="mode-tag hidden"></span>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div id="statusPill" class="status-pill status-checking" title="本地客户端连接状态">
+          <span class="status-dot"></span>
+          <span id="statusText">检测中...</span>
+        </div>
+        <button
+          id="portToggleBtn"
+          class="icon-btn"
+          type="button"
+          title="配置本地客户端端口"
+          aria-label="配置本地客户端端口"
+          aria-expanded="false"
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <section id="portPanel" class="port-panel hidden">
+      <label class="port-label" for="portInput">本地接口</label>
+      <div class="port-input-group">
+        <span class="port-prefix">127.0.0.1:</span>
+        <input
+          id="portInput"
+          type="number"
+          min="1024"
+          max="65535"
+          value="17888"
+          inputmode="numeric"
+        />
+        <button id="portSaveBtn" class="btn-secondary btn-xs" type="button">重连</button>
+      </div>
+    </section>
+
+    <div id="offlineBanner" class="banner banner-warn hidden">
+      <svg class="banner-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="10"></circle>
+        <line x1="12" y1="8" x2="12" y2="12"></line>
+        <line x1="12" y1="16" x2="12.01" y2="16"></line>
+      </svg>
+      <span>未检测到本地 Mei PAC / MeiRoute 客户端，请启动应用或点击右上角调整 PAC 端口。</span>
+    </div>
+
+    <main class="main">
+      <!-- Failed Domains Inspector -->
+      <section class="card">
+        <div class="section-head">
+          <div class="section-title-wrap">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+              <line x1="12" y1="9" x2="12" y2="13"></line>
+              <line x1="12" y1="17" x2="12.01" y2="17"></line>
+            </svg>
+            <span class="section-title">当前页失败请求</span>
+            <span id="failureCountBadge" class="count-badge">0</span>
+          </div>
+
+          <div class="section-actions">
+            <button id="addCurrentHostBtn" class="btn-ghost btn-xs hidden" type="button" title="将当前标签页主域名加入待补充列表">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" y1="5" x2="12" y2="19"></line>
+                <line x1="5" y1="12" x2="19" y2="12"></line>
+              </svg>
+              <span>加入当前域名</span>
+            </button>
+            <button id="clearBtn" class="btn-ghost btn-xs hidden" type="button" title="清空当前标签页的失败记录">
+              清空
+            </button>
+          </div>
+        </div>
+
+        <div id="failureList" class="failure-list"></div>
+
+        <div id="emptyState" class="empty-state hidden">
+          <svg class="empty-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
+            <polyline points="22 4 12 14.01 9 11.01"></polyline>
+          </svg>
+          <p class="empty-title">当前标签页暂无失败请求</p>
+          <p class="empty-sub">页面资源加载受阻时会自动捕获并显示在此处</p>
+          <button id="emptyAddCurrentBtn" class="btn-secondary btn-sm hidden" type="button">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="12" y1="5" x2="12" y2="19"></line>
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+            </svg>
+            <span id="emptyAddCurrentLabel">加入当前域名</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Smart Supplement Strategy -->
+      <section class="card">
+        <div class="strategy-row">
+          <div class="strategy-info">
+            <span class="strategy-label">智能归并主域名（推荐）</span>
+            <span id="strategyHint" class="strategy-hint">自动提取主域名后缀，覆盖关联子域</span>
+          </div>
+          <label class="switch" aria-label="智能归并主域名">
+            <input id="mergeToggle" type="checkbox" checked />
+            <span class="switch-track"></span>
+          </label>
+        </div>
+
+        <div id="previewBlock" class="preview-block hidden">
+          <div class="preview-head">
+            <span class="preview-title">待写入规则预览</span>
+            <span id="previewCount" class="preview-count">0 条</span>
+          </div>
+          <div id="previewChips" class="preview-chips"></div>
+        </div>
+      </section>
+
+      <!-- Target Group & Optional Channel -->
+      <section class="card form-card">
+        <div class="form-row">
+          <label class="form-label" for="groupSelect">目标分组</label>
+          <select id="groupSelect" class="form-control">
+            <option value="__new__">+ 新建分组...</option>
+          </select>
+        </div>
+
+        <div id="newGroupRow" class="form-row hidden">
+          <label class="form-label" for="newGroupInput">分组名称</label>
+          <input
+            id="newGroupInput"
+            class="form-control"
+            type="text"
+            placeholder="例如：浏览器扩展"
+            maxlength="48"
+          />
+        </div>
+
+        <div id="targetRow" class="form-row hidden">
+          <label class="form-label" for="targetSelect">策略通道</label>
+          <select id="targetSelect" class="form-control"></select>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div id="resultBanner" class="banner hidden">
+        <div class="result-content">
+          <span id="resultText"></span>
+        </div>
+        <button id="reloadTabBtn" class="btn-reload hidden" type="button">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+          </svg>
+          <span>刷新当前页验证</span>
+        </button>
+      </div>
+
+      <button id="submitBtn" class="btn-primary" type="button" disabled>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+          <polyline points="9 12 11 14 15 10"></polyline>
+        </svg>
+        <span id="submitBtnText">写入客户端并生效</span>
+      </button>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

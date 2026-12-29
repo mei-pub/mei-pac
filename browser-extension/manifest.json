@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "Mei Smart Helper",
+  "version": "0.1.2",
+  "description": "检测当前页面失败请求，智能生成补充规则并一键写入本地 Mei PAC / MeiRoute 客户端",
+  "permissions": [
+    "webRequest",
+    "tabs",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Mei Smart Helper",
+    "default_icon": {
+      "32": "icons/icon32.png",
+      "64": "icons/icon64.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "32": "icons/icon32.png",
+    "64": "icons/icon64.png",
+    "128": "icons/icon128.png"
+  }
+}
