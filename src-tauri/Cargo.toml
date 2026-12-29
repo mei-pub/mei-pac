@@ -1,6 +1,6 @@
 [package]
 name = "mei-pac"
-version = "0.1.0"
+version = "0.1.1"
 description = "Whitelist-first PAC route manager (Mei PAC / MeiRoute)"
 authors = ["Mei-PAC Contributors"]
 edition = "2021"
