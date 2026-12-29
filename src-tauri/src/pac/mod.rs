@@ -1,5 +1,6 @@
 pub mod compiler;
 pub mod evaluator;
+pub mod importer;
 pub mod server;
 
 pub use compiler::{
@@ -7,4 +8,9 @@ pub use compiler::{
     PacPreviewStage, PacStructuredPreview, ProxyTarget,
 };
 pub use evaluator::{evaluate_url, PacEvalResult};
-pub use server::{PacError, PacResult, PacServer, PacServerHandle, SharedPacState};
+pub use importer::{parse_pac_rules, PacImportStrategy, ParsedPacRule};
+pub use server::{
+    BridgeBatchAddRequest, BridgeBatchAddResponse, BridgeFuture, BridgeGroupSummary,
+    BridgeHealthResponse, BridgeRuleInput, ExtensionBridgeHandler, PacError, PacResult, PacServer,
+    PacServerHandle, SharedPacState,
+};

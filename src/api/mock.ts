@@ -15,6 +15,8 @@ import type {
   MihomoConnectionsSnapshot,
   MihomoRuntimeStatus,
   PacEvalResult,
+  PacImportResult,
+  PacImportStrategy,
   PacPreviewRule,
   PacStructuredPreview,
   PersistedState,
@@ -1478,5 +1480,131 @@ export const mockBackend = {
     if (!mockMihomoRunning) return [];
     tickMockTraffic();
     return structuredClone(mockTrafficHistory);
+  },
+
+  async importPacRules(params: {
+    pacContent: string;
+    strategy: PacImportStrategy;
+    targetGroupId: string | null;
+    newGroupName: string | null;
+    targetId: string | null;
+  }): Promise<PacImportResult> {
+    const parsed: { rule_type: RuleType; pattern: string; action: RuleAction }[] = [];
+    const seen = new Set<string>();
+    const addParsed = (rule_type: RuleType, pattern: string, action: RuleAction) => {
+      const norm = pattern.trim().replace(/^\.+|\.+$/g, "").toLowerCase();
+      if (!norm || norm === "localhost" || norm === "127.0.0.1") return;
+      const key = `${rule_type}:${norm}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        parsed.push({ rule_type, pattern: norm, action });
+      }
+    };
+
+    for (const line of params.pacContent.split(/\r?\n/)) {
+      const omega = line.match(/\/([^/]+)\/[a-zA-Z]*\.test\(\s*(?:host|h)\s*\)\s*\)\s*\{?\s*return\s+["']([^"']+)["']/);
+      if (omega) {
+        const body = omega[1];
+        const action: RuleAction = omega[2].trim().toUpperCase() === "DIRECT" ? "direct" : "proxy";
+        if (body.startsWith("(?:^|\\.)") && body.endsWith("$")) {
+          addParsed("domain_suffix", body.slice(7, -1).replace(/\\\./g, "."), action);
+        } else if (body.startsWith("^") && body.endsWith("$")) {
+          const val = body.slice(1, -1).replace(/\\\./g, ".");
+          if (/^\d+\.\d+\.\d+\.\d+$/.test(val)) {
+            addParsed("ip_cidr", `${val}/32`, action);
+          } else {
+            addParsed("domain_exact", val, action);
+          }
+        } else if (body.endsWith("$")) {
+          addParsed("domain_suffix", body.slice(0, -1).replace(/\\\./g, "."), action);
+        }
+        continue;
+      }
+      const dnsDom = line.match(/dnsDomainIs\(\s*(?:host|h)\s*,\s*["']([^"']+)["']\s*\)[^{;\n]*\{?\s*return\s+["']([^"']+)["']/);
+      if (dnsDom) {
+        addParsed("domain_suffix", dnsDom[1], dnsDom[2].trim().toUpperCase() === "DIRECT" ? "direct" : "proxy");
+      }
+    }
+
+    if (parsed.length === 0) {
+      throw new Error("未从 PAC 内容中解析出任何有效规则");
+    }
+
+    const existingPatterns = new Set<string>();
+    for (const g of [...mockPresetGroups, ...mockState.custom_groups]) {
+      if (g.is_preset && !g.enabled) continue;
+      for (const r of g.rules) {
+        if (r.enabled) existingPatterns.add(r.pattern.toLowerCase());
+      }
+    }
+
+    let skipped = 0;
+    const toAdd =
+      params.strategy === "dedup_incremental"
+        ? parsed.filter((p) => {
+            if (existingPatterns.has(p.pattern)) {
+              skipped += 1;
+              return false;
+            }
+            existingPatterns.add(p.pattern);
+            return true;
+          })
+        : parsed;
+
+    const newRules = toAdd.map((r) => ({
+      id: nextId("pac"),
+      rule_type: r.rule_type,
+      pattern: r.pattern,
+      action: r.action,
+      enabled: true,
+      target_id: null,
+      source: "manual" as const,
+      note: "Imported from PAC",
+    }));
+
+    if (params.strategy === "clear_all_overwrite") {
+      mockState.custom_groups = [];
+      mockPresetGroups = mockPresetGroups.map((g) => ({ ...g, enabled: false }));
+    }
+
+    const groupName = params.newGroupName?.trim() || "导入 PAC";
+    let targetGroup =
+      (params.targetGroupId
+        ? mockState.custom_groups.find((g) => g.id === params.targetGroupId) ??
+          mockPresetGroups.find((g) => g.id === params.targetGroupId)
+        : mockState.custom_groups.find(
+            (g) => g.name.toLowerCase() === groupName.toLowerCase(),
+          )) ?? null;
+
+    if (!targetGroup) {
+      targetGroup = {
+        id: nextId("pac-grp"),
+        name: groupName,
+        category: "导入规则",
+        enabled: true,
+        is_preset: false,
+        target_id: params.targetId,
+        rules: newRules,
+      };
+      mockState.custom_groups.push(targetGroup);
+    } else {
+      targetGroup.enabled = true;
+      if (params.strategy === "dedup_incremental") {
+        targetGroup.rules = [...targetGroup.rules, ...newRules];
+      } else {
+        targetGroup.rules = newRules;
+      }
+    }
+
+    mockPacRevision += 1;
+    const snapshot = await this.getState();
+    return {
+      parsed_total: parsed.length,
+      added: newRules.length,
+      skipped_duplicates: skipped,
+      group_id: targetGroup.id,
+      group_name: targetGroup.name,
+      snapshot,
+    };
   },
 };

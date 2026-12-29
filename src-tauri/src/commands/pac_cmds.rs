@@ -2,8 +2,10 @@ use crate::logs::LogEntry;
 use crate::model::{
     AppGroup, AppSettings, ExternalPortConfig, ProxyMode, RuleAction, RuleType,
 };
-use crate::pac::{build_structured_preview, evaluate_url, PacEvalResult, PacStructuredPreview};
-use crate::state::{AppState, AppStateSnapshot};
+use crate::pac::{
+    build_structured_preview, evaluate_url, PacEvalResult, PacImportStrategy, PacStructuredPreview,
+};
+use crate::state::{AppState, AppStateSnapshot, PacImportResult};
 use crate::sysproxy::ManualProxyConflict;
 use serde::Serialize;
 use std::sync::Arc;
@@ -116,6 +118,26 @@ pub fn import_config_json(
     json: String,
 ) -> Result<AppStateSnapshot, String> {
     state.import_config_json(&json)
+}
+
+#[tauri::command]
+pub async fn import_pac_rules(
+    state: State<'_, Arc<AppState>>,
+    pac_content: String,
+    strategy: PacImportStrategy,
+    target_group_id: Option<String>,
+    new_group_name: Option<String>,
+    target_id: Option<String>,
+) -> Result<PacImportResult, String> {
+    state
+        .import_pac_rules(
+            &pac_content,
+            strategy,
+            target_group_id,
+            new_group_name,
+            target_id,
+        )
+        .await
 }
 
 #[tauri::command]

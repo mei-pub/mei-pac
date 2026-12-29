@@ -7,7 +7,9 @@ use crate::model::{
     PresetGroup, ProxyMode, ProxyProtocol, RuleAction, RuleItem, RuleSource, RuleType,
 };
 use crate::pac::{
-    DiagnosticState, PacCompileInput, PacServer, PacServerHandle, ProxyTarget, SharedPacState,
+    parse_pac_rules, BridgeBatchAddRequest, BridgeBatchAddResponse, BridgeFuture,
+    BridgeGroupSummary, BridgeHealthResponse, DiagnosticState, ExtensionBridgeHandler,
+    PacCompileInput, PacImportStrategy, PacServer, PacServerHandle, ProxyTarget, SharedPacState,
 };
 use crate::storage::{
     export_bundle, import_bundle, load_bundled_presets, merge_presets_with_overlay, Storage,
@@ -20,7 +22,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
+use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "core-mihomo")]
@@ -71,6 +73,88 @@ pub struct AppStateSnapshot {
     pub sysproxy_status: SysProxyStatus,
     pub manual_proxy_conflict: Option<ManualProxyConflict>,
     pub discovery_status: DiscoveryStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PacImportResult {
+    pub parsed_total: usize,
+    pub added: usize,
+    pub skipped_duplicates: usize,
+    pub group_id: String,
+    pub group_name: String,
+    pub snapshot: AppStateSnapshot,
+}
+
+struct AppStateBridge(Weak<AppState>);
+
+impl ExtensionBridgeHandler for AppStateBridge {
+    fn health(&self) -> BridgeHealthResponse {
+        let Some(state) = self.0.upgrade() else {
+            return BridgeHealthResponse {
+                status: "unavailable".to_string(),
+                app: if cfg!(feature = "core-mihomo") {
+                    "MeiRoute".to_string()
+                } else {
+                    "Mei PAC".to_string()
+                },
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                proxy_mode: "direct".to_string(),
+                pac_port: 0,
+                pac_revision: 0,
+            };
+        };
+        let persisted = state.persisted_clone();
+        let (_, pac_port) = state.pac_url_and_port();
+        let proxy_mode = match persisted.proxy_mode {
+            ProxyMode::Whitelist => "whitelist",
+            ProxyMode::Global => "global",
+            ProxyMode::Direct => "direct",
+        };
+        BridgeHealthResponse {
+            status: "ok".to_string(),
+            app: if cfg!(feature = "core-mihomo") {
+                "MeiRoute".to_string()
+            } else {
+                "Mei PAC".to_string()
+            },
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            proxy_mode: proxy_mode.to_string(),
+            pac_port,
+            pac_revision: state.pac_state.revision(),
+        }
+    }
+
+    fn list_groups(&self) -> Vec<BridgeGroupSummary> {
+        let Some(state) = self.0.upgrade() else {
+            return Vec::new();
+        };
+        let persisted = state.persisted_clone();
+        state
+            .merged_groups(&persisted)
+            .into_iter()
+            .map(|g| BridgeGroupSummary {
+                id: g.id,
+                name: g.name,
+                category: g.category,
+                enabled: g.enabled,
+                is_preset: g.is_preset,
+                rule_count: g.rules.len(),
+            })
+            .collect()
+    }
+
+    fn batch_add_rules(
+        &self,
+        req: BridgeBatchAddRequest,
+    ) -> BridgeFuture<Result<BridgeBatchAddResponse, String>> {
+        let weak = self.0.clone();
+        Box::pin(async move {
+            let Some(state) = weak.upgrade() else {
+                return Err("Application state is no longer available".to_string());
+            };
+            state.batch_add_rules_from_bridge(req).await
+        })
+    }
 }
 
 #[cfg(feature = "core-mihomo")]
@@ -430,6 +514,14 @@ impl AppState {
             #[cfg(feature = "core-mihomo")]
             mihomo,
         });
+        if let Some(handle) = state
+            .pac_server
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            handle.set_bridge_handler(Arc::new(AppStateBridge(Arc::downgrade(&state))));
+        }
         state.logs.info("app", "应用初始化完成");
 
         #[cfg(feature = "core-mihomo")]
@@ -826,10 +918,13 @@ impl AppState {
                 prev_port
             };
 
-            match PacServer::start(
+            let bridge_handler: Arc<dyn ExtensionBridgeHandler> =
+                Arc::new(AppStateBridge(Arc::downgrade(self)));
+            match PacServer::start_with_bridge(
                 settings.pac_listen_policy.clone(),
                 settings.pac_port,
                 self.pac_state.clone(),
+                Some(Arc::clone(&bridge_handler)),
             )
             .await
             {
@@ -839,10 +934,11 @@ impl AppState {
                 }
                 Err(bind_err) => {
                     // Roll back: restart PAC server on previous policy & port without persisting broken settings
-                    if let Ok(restored) = PacServer::start(
+                    if let Ok(restored) = PacServer::start_with_bridge(
                         old_settings.pac_listen_policy.clone(),
                         old_actual_port,
                         self.pac_state.clone(),
+                        Some(bridge_handler),
                     )
                     .await
                     {
@@ -920,6 +1016,438 @@ impl AppState {
         }
         self.reconcile_pac_and_sysproxy();
         Ok(self.snapshot())
+    }
+
+    fn normalize_rule_pattern(rule_type: RuleType, pattern: &str) -> String {
+        match rule_type {
+            RuleType::DomainExact | RuleType::DomainSuffix => pattern
+                .trim()
+                .trim_start_matches("*.")
+                .trim_start_matches('.')
+                .trim_end_matches('.')
+                .to_ascii_lowercase(),
+            RuleType::IpCidr => {
+                if let Ok(net) = pattern.trim().parse::<ipnet::IpNet>() {
+                    net.trunc().to_string()
+                } else if let Ok(ip) = pattern.trim().parse::<IpAddr>() {
+                    ipnet::IpNet::from(ip).to_string()
+                } else {
+                    pattern.trim().to_ascii_lowercase()
+                }
+            }
+            RuleType::UrlPattern => pattern.trim().to_string(),
+        }
+    }
+
+    fn collect_existing_rule_keys(
+        &self,
+        state: &PersistedState,
+    ) -> (HashSet<(RuleType, String)>, HashSet<String>) {
+        let mut typed_keys = HashSet::new();
+        let mut domain_keys = HashSet::new();
+
+        for group in self.merged_groups(state) {
+            // Dedup across all enabled built-in presets + all custom groups
+            if group.is_preset && !group.enabled {
+                continue;
+            }
+            for rule in &group.rules {
+                if !rule.enabled {
+                    continue;
+                }
+                let norm = Self::normalize_rule_pattern(rule.rule_type, &rule.pattern);
+                if norm.is_empty() {
+                    continue;
+                }
+                typed_keys.insert((rule.rule_type, norm.clone()));
+                if matches!(rule.rule_type, RuleType::DomainExact | RuleType::DomainSuffix) {
+                    domain_keys.insert(norm);
+                }
+            }
+        }
+        (typed_keys, domain_keys)
+    }
+
+    pub async fn import_pac_rules(
+        self: &Arc<Self>,
+        pac_content: &str,
+        strategy: PacImportStrategy,
+        target_group_id: Option<String>,
+        new_group_name: Option<String>,
+        target_id: Option<String>,
+    ) -> Result<PacImportResult, String> {
+        let parsed = parse_pac_rules(pac_content);
+        let parsed_total = parsed.len();
+        if parsed_total == 0 {
+            return Err("未从 PAC 内容中解析出任何有效规则".to_string());
+        }
+
+        let target_group_id = target_group_id.and_then(|s| {
+            let trimmed = s.trim().to_string();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        });
+        let target_id = target_id.and_then(|s| {
+            let trimmed = s.trim().to_string();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        });
+        let fallback_name = new_group_name
+            .and_then(|s| {
+                let trimmed = s.trim().to_string();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed)
+                }
+            })
+            .unwrap_or_else(|| "Imported PAC".to_string());
+
+        let (added, skipped_duplicates, group_id, group_name) = {
+            let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+
+            let (to_add, skipped_duplicates) = match strategy {
+                PacImportStrategy::DedupIncremental => {
+                    let (mut existing_typed, mut existing_domains) =
+                        self.collect_existing_rule_keys(&state);
+                    let mut filtered = Vec::new();
+                    let mut skipped = 0usize;
+                    for pr in parsed {
+                        let norm = Self::normalize_rule_pattern(pr.rule_type, &pr.pattern);
+                        let is_dup = existing_typed.contains(&(pr.rule_type, norm.clone()))
+                            || (matches!(
+                                pr.rule_type,
+                                RuleType::DomainExact | RuleType::DomainSuffix
+                            ) && existing_domains.contains(&norm));
+                        if is_dup {
+                            skipped += 1;
+                        } else {
+                            existing_typed.insert((pr.rule_type, norm.clone()));
+                            if matches!(
+                                pr.rule_type,
+                                RuleType::DomainExact | RuleType::DomainSuffix
+                            ) {
+                                existing_domains.insert(norm);
+                            }
+                            filtered.push(pr);
+                        }
+                    }
+                    (filtered, skipped)
+                }
+                PacImportStrategy::OverwriteGroup | PacImportStrategy::ClearAllOverwrite => {
+                    (parsed, 0usize)
+                }
+            };
+
+            let make_rules = |items: Vec<crate::pac::ParsedPacRule>| -> Vec<RuleItem> {
+                items
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, r)| RuleItem {
+                        id: format!("{}_{}", unique_id("pac"), idx),
+                        rule_type: r.rule_type,
+                        pattern: r.pattern,
+                        action: r.action,
+                        enabled: true,
+                        target_id: None,
+                        source: RuleSource::Manual,
+                        note: Some("Imported from PAC".to_string()),
+                    })
+                    .collect()
+            };
+
+            let new_rules = make_rules(to_add);
+            let added = new_rules.len();
+
+            if strategy == PacImportStrategy::ClearAllOverwrite {
+                state.custom_groups.clear();
+                for preset in &self.presets {
+                    let overlay = state
+                        .preset_overlay
+                        .groups
+                        .entry(preset.id.clone())
+                        .or_default();
+                    overlay.enabled = Some(false);
+                    overlay.added_rules.clear();
+                    overlay.disabled_rule_ids.clear();
+                }
+            }
+
+            let (resolved_group_id, resolved_group_name) =
+                if let Some(ref gid) = target_group_id {
+                    if let Some(base_preset) = self.presets.iter().find(|p| p.id == *gid) {
+                        let overlay = state
+                            .preset_overlay
+                            .groups
+                            .entry(gid.clone())
+                            .or_default();
+                        overlay.enabled = Some(true);
+                        if target_id.is_some() {
+                            overlay.target_id = target_id.clone();
+                        }
+                        if matches!(
+                            strategy,
+                            PacImportStrategy::OverwriteGroup
+                                | PacImportStrategy::ClearAllOverwrite
+                        ) {
+                            overlay.disabled_rule_ids =
+                                base_preset.rules.iter().map(|r| r.id.clone()).collect();
+                            overlay.added_rules = new_rules;
+                        } else {
+                            overlay.added_rules.extend(new_rules);
+                        }
+                        (base_preset.id.clone(), base_preset.name.clone())
+                    } else if let Some(custom) = state
+                        .custom_groups
+                        .iter_mut()
+                        .find(|g| g.id == *gid)
+                    {
+                        custom.enabled = true;
+                        if target_id.is_some() {
+                            custom.target_id = target_id.clone();
+                        }
+                        if matches!(
+                            strategy,
+                            PacImportStrategy::OverwriteGroup
+                                | PacImportStrategy::ClearAllOverwrite
+                        ) {
+                            custom.rules = new_rules;
+                        } else {
+                            custom.rules.extend(new_rules);
+                        }
+                        (custom.id.clone(), custom.name.clone())
+                    } else if strategy == PacImportStrategy::ClearAllOverwrite {
+                        // In ClearAllOverwrite mode custom groups were cleared, so create the target group cleanly
+                        let new_id = unique_id("pac_grp");
+                        state.custom_groups.push(AppGroup {
+                            id: new_id.clone(),
+                            name: fallback_name.clone(),
+                            category: "导入规则".to_string(),
+                            icon: None,
+                            enabled: true,
+                            is_preset: false,
+                            target_id: target_id.clone(),
+                            rules: new_rules,
+                        });
+                        (new_id, fallback_name)
+                    } else {
+                        return Err(format!("Group not found: {gid}"));
+                    }
+                } else if let Some(custom) = state
+                    .custom_groups
+                    .iter_mut()
+                    .find(|g| g.name.eq_ignore_ascii_case(&fallback_name))
+                {
+                    custom.enabled = true;
+                    if target_id.is_some() {
+                        custom.target_id = target_id.clone();
+                    }
+                    if matches!(
+                        strategy,
+                        PacImportStrategy::OverwriteGroup | PacImportStrategy::ClearAllOverwrite
+                    ) {
+                        custom.rules = new_rules;
+                    } else {
+                        custom.rules.extend(new_rules);
+                    }
+                    (custom.id.clone(), custom.name.clone())
+                } else {
+                    let new_id = unique_id("pac_grp");
+                    state.custom_groups.push(AppGroup {
+                        id: new_id.clone(),
+                        name: fallback_name.clone(),
+                        category: "导入规则".to_string(),
+                        icon: None,
+                        enabled: true,
+                        is_preset: false,
+                        target_id: target_id.clone(),
+                        rules: new_rules,
+                    });
+                    (new_id, fallback_name)
+                };
+
+            self.storage.save(&state).map_err(|e| e.to_string())?;
+            (added, skipped_duplicates, resolved_group_id, resolved_group_name)
+        };
+
+        self.logs.info(
+            "pac",
+            format!(
+                "PAC 导入完成（{group_name}）：共解析 {parsed_total} 条，新增 {added} 条，去重跳过 {skipped_duplicates} 条"
+            ),
+        );
+        self.reconcile_pac_and_sysproxy();
+
+        #[cfg(feature = "core-mihomo")]
+        {
+            let _ = self.reload_mihomo_if_running().await;
+        }
+
+        Ok(PacImportResult {
+            parsed_total,
+            added,
+            skipped_duplicates,
+            group_id,
+            group_name,
+            snapshot: self.snapshot(),
+        })
+    }
+
+    pub async fn batch_add_rules_from_bridge(
+        self: &Arc<Self>,
+        req: BridgeBatchAddRequest,
+    ) -> Result<BridgeBatchAddResponse, String> {
+        let default_type = req.rule_type.unwrap_or(RuleType::DomainSuffix);
+        let default_action = req.action.unwrap_or(RuleAction::Proxy);
+
+        let mut incoming: Vec<(RuleType, String, RuleAction)> = Vec::new();
+        for domain in req.domains {
+            let norm = Self::normalize_rule_pattern(default_type, &domain);
+            if !norm.is_empty() {
+                incoming.push((default_type, norm, default_action));
+            }
+        }
+        for rule in req.rules {
+            let rt = rule.rule_type.unwrap_or(default_type);
+            let act = rule.action.unwrap_or(default_action);
+            let norm = Self::normalize_rule_pattern(rt, &rule.pattern);
+            if !norm.is_empty() {
+                incoming.push((rt, norm, act));
+            }
+        }
+
+        if incoming.is_empty() {
+            return Err("No valid domains or rules provided".to_string());
+        }
+
+        let target_group_id = req.group_id.and_then(|s| {
+            let trimmed = s.trim().to_string();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        });
+        let fallback_name = req
+            .new_group_name
+            .and_then(|s| {
+                let trimmed = s.trim().to_string();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed)
+                }
+            })
+            .unwrap_or_else(|| "浏览器扩展".to_string());
+
+        let (added, skipped_duplicates, group_id, group_name) = {
+            let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+            let (mut existing_typed, mut existing_domains) =
+                self.collect_existing_rule_keys(&state);
+
+            let mut new_rules = Vec::new();
+            let mut skipped = 0usize;
+
+            for (idx, (rt, norm, act)) in incoming.into_iter().enumerate() {
+                let is_dup = existing_typed.contains(&(rt, norm.clone()))
+                    || (matches!(rt, RuleType::DomainExact | RuleType::DomainSuffix)
+                        && existing_domains.contains(&norm));
+                if is_dup {
+                    skipped += 1;
+                    continue;
+                }
+                existing_typed.insert((rt, norm.clone()));
+                if matches!(rt, RuleType::DomainExact | RuleType::DomainSuffix) {
+                    existing_domains.insert(norm.clone());
+                }
+                new_rules.push(RuleItem {
+                    id: format!("{}_{}", unique_id("ext"), idx),
+                    rule_type: rt,
+                    pattern: norm,
+                    action: act,
+                    enabled: true,
+                    target_id: None,
+                    source: RuleSource::Manual,
+                    note: Some("Added via Browser Extension".to_string()),
+                });
+            }
+
+            let added = new_rules.len();
+            let (resolved_id, resolved_name) = if let Some(ref gid) = target_group_id {
+                if let Some(base_preset) = self.presets.iter().find(|p| p.id == *gid) {
+                    let overlay = state
+                        .preset_overlay
+                        .groups
+                        .entry(gid.clone())
+                        .or_default();
+                    overlay.enabled = Some(true);
+                    overlay.added_rules.extend(new_rules);
+                    (base_preset.id.clone(), base_preset.name.clone())
+                } else if let Some(custom) = state
+                    .custom_groups
+                    .iter_mut()
+                    .find(|g| g.id == *gid)
+                {
+                    custom.enabled = true;
+                    custom.rules.extend(new_rules);
+                    (custom.id.clone(), custom.name.clone())
+                } else {
+                    return Err(format!("Group not found: {gid}"));
+                }
+            } else if let Some(custom) = state
+                .custom_groups
+                .iter_mut()
+                .find(|g| g.name.eq_ignore_ascii_case(&fallback_name))
+            {
+                custom.enabled = true;
+                custom.rules.extend(new_rules);
+                (custom.id.clone(), custom.name.clone())
+            } else {
+                let new_id = unique_id("ext_grp");
+                state.custom_groups.push(AppGroup {
+                    id: new_id.clone(),
+                    name: fallback_name.clone(),
+                    category: "扩展规则".to_string(),
+                    icon: None,
+                    enabled: true,
+                    is_preset: false,
+                    target_id: None,
+                    rules: new_rules,
+                });
+                (new_id, fallback_name)
+            };
+
+            self.storage.save(&state).map_err(|e| e.to_string())?;
+            (added, skipped, resolved_id, resolved_name)
+        };
+
+        self.logs.info(
+            "pac",
+            format!(
+                "浏览器扩展批量添加规则（{group_name}）：新增 {added} 条，去重跳过 {skipped_duplicates} 条"
+            ),
+        );
+        self.reconcile_pac_and_sysproxy();
+
+        #[cfg(feature = "core-mihomo")]
+        {
+            let _ = self.reload_mihomo_if_running().await;
+        }
+
+        Ok(BridgeBatchAddResponse {
+            ok: true,
+            added,
+            skipped_duplicates,
+            group_id,
+            group_name,
+            pac_revision: self.pac_state.revision(),
+        })
     }
 
     pub fn check_sysproxy_conflict(&self) -> Result<Option<ManualProxyConflict>, String> {
@@ -1946,6 +2474,123 @@ mod tests {
         let id1 = unique_id("disc");
         let id2 = unique_id("disc");
         assert_ne!(id1, id2);
+
+        state.shutdown_cleanup();
+        let _ = std::fs::remove_dir_all(tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_import_pac_rules_three_strategies_and_bridge() {
+        let (state, tmp_dir) = create_test_state("pac_import_strategies").await;
+
+        // Ensure preset_github is enabled so its base rule (github.com) participates in dedup
+        let _ = state.toggle_group_enabled("preset_github", true);
+
+        let omega_pac = r#"
+        if (/(?:^|\.)github\.com$/.test(host)) return "+日常通道";
+        if (/(?:^|\.)shopify-unique\.test$/.test(host)) return "+日常通道";
+        if (/^gemini-unique\.example\.test$/.test(host)) return "+日常通道";
+        if (/^174\.127\.195\.205$/.test(host)) return "+日常通道";
+        if (/(?:^|\.)direct-only\.test$/.test(host)) return "DIRECT";
+        "#;
+
+        // 1. DedupIncremental: github.com should be skipped because preset_github already has it
+        let res1 = state
+            .import_pac_rules(
+                omega_pac,
+                PacImportStrategy::DedupIncremental,
+                None,
+                Some("OP".to_string()),
+                None,
+            )
+            .await
+            .expect("DedupIncremental should succeed");
+
+        assert_eq!(res1.parsed_total, 5);
+        assert_eq!(res1.added, 4);
+        assert_eq!(res1.skipped_duplicates, 1);
+        assert_eq!(res1.group_name, "OP");
+
+        // Re-importing the exact same PAC with DedupIncremental should skip all 5
+        let res1_again = state
+            .import_pac_rules(
+                omega_pac,
+                PacImportStrategy::DedupIncremental,
+                Some(res1.group_id.clone()),
+                None,
+                None,
+            )
+            .await
+            .expect("second DedupIncremental should succeed");
+        assert_eq!(res1_again.added, 0);
+        assert_eq!(res1_again.skipped_duplicates, 5);
+
+        // 2. OverwriteGroup: replaces target group without dedup -> all 5 rules written
+        let res2 = state
+            .import_pac_rules(
+                omega_pac,
+                PacImportStrategy::OverwriteGroup,
+                Some(res1.group_id.clone()),
+                None,
+                None,
+            )
+            .await
+            .expect("OverwriteGroup should succeed");
+        assert_eq!(res2.parsed_total, 5);
+        assert_eq!(res2.added, 5);
+        assert_eq!(res2.skipped_duplicates, 0);
+        let op_group = res2
+            .snapshot
+            .groups
+            .iter()
+            .find(|g| g.id == res1.group_id)
+            .expect("OP group must exist");
+        assert_eq!(op_group.rules.len(), 5);
+
+        // 3. ClearAllOverwrite: disables all presets, clears all custom groups, keeps only imported
+        let small_pac = r#"if (/(?:^|\.)only-this\.example$/.test(host)) return "+Proxy";"#;
+        let res3 = state
+            .import_pac_rules(
+                small_pac,
+                PacImportStrategy::ClearAllOverwrite,
+                None,
+                Some("CleanPAC".to_string()),
+                None,
+            )
+            .await
+            .expect("ClearAllOverwrite should succeed");
+        assert_eq!(res3.parsed_total, 1);
+        assert_eq!(res3.added, 1);
+        assert_eq!(res3.skipped_duplicates, 0);
+        assert_eq!(res3.snapshot.state.custom_groups.len(), 1);
+        assert_eq!(res3.snapshot.state.custom_groups[0].name, "CleanPAC");
+        assert!(
+            res3.snapshot
+                .groups
+                .iter()
+                .filter(|g| g.is_preset)
+                .all(|g| !g.enabled),
+            "All built-in presets must be disabled under ClearAllOverwrite"
+        );
+
+        // 4. Bridge batch_add_rules_from_bridge deduplicates against existing rules
+        let bridge_res = state
+            .batch_add_rules_from_bridge(BridgeBatchAddRequest {
+                group_id: Some(res3.group_id.clone()),
+                new_group_name: None,
+                rule_type: Some(RuleType::DomainSuffix),
+                action: Some(RuleAction::Proxy),
+                domains: vec![
+                    "only-this.example".to_string(),
+                    "brand-new.example".to_string(),
+                ],
+                rules: Vec::new(),
+            })
+            .await
+            .expect("bridge batch add should succeed");
+        assert!(bridge_res.ok);
+        assert_eq!(bridge_res.added, 1);
+        assert_eq!(bridge_res.skipped_duplicates, 1);
 
         state.shutdown_cleanup();
         let _ = std::fs::remove_dir_all(tmp_dir);

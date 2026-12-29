@@ -11,6 +11,16 @@ export type RuleAction = "proxy" | "direct";
 export type RuleSource = "manual" | "preset" | "discovery";
 export type ProxyProtocol = "http" | "socks5";
 export type DiscoveryMode = "incremental" | "full_direct";
+export type PacImportStrategy = "dedup_incremental" | "overwrite_group" | "clear_all_overwrite";
+
+export interface PacImportResult {
+  parsed_total: number;
+  added: number;
+  skipped_duplicates: number;
+  group_id: string;
+  group_name: string;
+  snapshot: AppStateSnapshot;
+}
 export type ProbeStatus =
   | "pending"
   | "reachable"

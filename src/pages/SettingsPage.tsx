@@ -32,9 +32,11 @@ import type {
   ListenPolicy,
   MihomoRuntimeStatus,
   NetworkTakeoverMode,
+  PacImportStrategy,
   ThemeMode,
 } from "../types/ipc";
 import { Badge, ListenPolicyEditor, StatusDot, Switch } from "../components/UiPrimitives";
+import { PacImportModal } from "../components/PacImportModal";
 
 type SettingsTab = "general" | "network" | "kernel" | "debug" | "about";
 
@@ -52,6 +54,14 @@ interface SettingsPageProps {
   onSaveSettings: (settings: AppSettings) => Promise<void>;
   onExportJson: () => Promise<string>;
   onImportJson: (json: string) => Promise<void>;
+  onExportPac: () => Promise<void>;
+  onImportPac: (params: {
+    pacContent: string;
+    strategy: PacImportStrategy;
+    targetGroupId: string | null;
+    newGroupName: string | null;
+    targetId: string | null;
+  }) => Promise<void>;
   onCheckConflict: () => Promise<void>;
   onNotify: (tone: "success" | "error" | "info", msg: string) => void;
 }
@@ -88,6 +98,8 @@ export function SettingsPage({
   onSaveSettings,
   onExportJson,
   onImportJson,
+  onExportPac,
+  onImportPac,
   onCheckConflict,
   onNotify,
 }: SettingsPageProps) {
@@ -102,6 +114,7 @@ export function SettingsPage({
   const [saving, setSaving] = useState(false);
 
   const [importText, setImportText] = useState("");
+  const [pacImportOpen, setPacImportOpen] = useState(false);
   const [copiedLogPath, setCopiedLogPath] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [checkingConflict, setCheckingConflict] = useState(false);
@@ -608,6 +621,40 @@ export function SettingsPage({
             </div>
           </section>
 
+          {/* PAC Script Export / Import */}
+          <section className="surface-card space-y-3 rounded-xl p-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                  PAC 脚本导入与导出
+                </h3>
+                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  支持导出当前生效的 PAC 脚本（mei-pac.pac），或导入 SwitchyOmega / 标准 PAC 规则并按策略去重合并。
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPacImportOpen(true)}
+                  className="btn-primary flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+                >
+                  <Upload className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  <span>导入 PAC</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void onExportPac();
+                  }}
+                  className="btn-secondary flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+                >
+                  <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  <span>导出 PAC</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
           {/* Config JSON Export / Import */}
           <section className="surface-card space-y-3 rounded-xl p-4 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1021,6 +1068,13 @@ export function SettingsPage({
           </div>
         </section>
       )}
+
+      <PacImportModal
+        open={pacImportOpen}
+        onClose={() => setPacImportOpen(false)}
+        groups={snapshot.groups}
+        onImport={onImportPac}
+      />
     </div>
   );
 }

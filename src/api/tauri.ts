@@ -16,6 +16,8 @@ import type {
   MihomoConnectionsSnapshot,
   MihomoRuntimeStatus,
   PacEvalResult,
+  PacImportResult,
+  PacImportStrategy,
   PacStructuredPreview,
   PageId,
   ProxyMode,
@@ -124,6 +126,17 @@ export async function exportConfigJson(): Promise<string> {
 export async function importConfigJson(json: string): Promise<AppStateSnapshot> {
   if (!isTauriRuntime()) return mockBackend.importConfigJson(json);
   return invoke<AppStateSnapshot>("import_config_json", { json });
+}
+
+export async function importPacRules(params: {
+  pacContent: string;
+  strategy: PacImportStrategy;
+  targetGroupId: string | null;
+  newGroupName: string | null;
+  targetId: string | null;
+}): Promise<PacImportResult> {
+  if (!isTauriRuntime()) return mockBackend.importPacRules(params);
+  return invoke<PacImportResult>("import_pac_rules", params);
 }
 
 export async function checkSysproxyConflict(): Promise<ManualProxyConflict | null> {

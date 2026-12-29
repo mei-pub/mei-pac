@@ -14,6 +14,7 @@ import type {
   DiscoveryProbeResult,
   ExternalPortConfig,
   MihomoRuntimeStatus,
+  PacImportStrategy,
   PageId,
   ProxyMode,
   RuleAction,
@@ -373,6 +374,44 @@ export default function App() {
       setSnapshot(next);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleExportPac = async () => {
+    try {
+      const script = await api.previewPac();
+      const blob = new Blob([script], {
+        type: "application/x-ns-proxy-autoconfig;charset=utf-8",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "mei-pac.pac";
+      a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      notify("success", "已导出 PAC 脚本 (mei-pac.pac)");
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleImportPac = async (params: {
+    pacContent: string;
+    strategy: PacImportStrategy;
+    targetGroupId: string | null;
+    newGroupName: string | null;
+    targetId: string | null;
+  }) => {
+    try {
+      const res = await api.importPacRules(params);
+      setSnapshot(res.snapshot);
+      notify(
+        "success",
+        `已导入至「${res.group_name}」：共解析 ${res.parsed_total} 条，新增 ${res.added} 条，去重跳过 ${res.skipped_duplicates} 条`,
+      );
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+      throw err;
     }
   };
 
@@ -795,6 +834,8 @@ export default function App() {
                 onDeleteCustomGroup={handleDeleteCustomGroup}
                 onToggleGroupEnabled={handleToggleGroupEnabled}
                 onQuickAddRule={handleQuickAddRule}
+                onExportPac={handleExportPac}
+                onImportPac={handleImportPac}
               />
             )}
 
@@ -899,6 +940,8 @@ export default function App() {
                 onSaveSettings={handleSaveSettings}
                 onExportJson={api.exportConfigJson}
                 onImportJson={handleImportJson}
+                onExportPac={handleExportPac}
+                onImportPac={handleImportPac}
                 onCheckConflict={handleCheckConflict}
                 onNotify={notify}
               />

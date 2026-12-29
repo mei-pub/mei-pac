@@ -1,13 +1,15 @@
-use crate::model::ListenPolicy;
+use crate::model::{ListenPolicy, RuleAction, RuleType};
 use crate::pac::compiler::{compile_pac, PacCompileInput};
-use axum::extract::State;
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-use axum::response::IntoResponse;
-use axum::routing::get;
-use axum::Router;
-use serde::Serialize;
+use axum::extract::{ConnectInfo, State};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::net::IpAddr;
+use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -202,12 +204,138 @@ pub(crate) fn rewrite_pac_for_request_host(script: &str, host_header: Option<&st
         .replace("SOCKS5 localhost:", &format!("SOCKS5 {}:", raw_host))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeHealthResponse {
+    pub status: String,
+    pub app: String,
+    pub version: String,
+    pub proxy_mode: String,
+    pub pac_port: u16,
+    pub pac_revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeGroupSummary {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub enabled: bool,
+    pub is_preset: bool,
+    pub rule_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeRuleInput {
+    pub pattern: String,
+    #[serde(default)]
+    pub rule_type: Option<RuleType>,
+    #[serde(default)]
+    pub action: Option<RuleAction>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeBatchAddRequest {
+    #[serde(default)]
+    pub group_id: Option<String>,
+    #[serde(default)]
+    pub new_group_name: Option<String>,
+    #[serde(default)]
+    pub rule_type: Option<RuleType>,
+    #[serde(default)]
+    pub action: Option<RuleAction>,
+    #[serde(default)]
+    pub domains: Vec<String>,
+    #[serde(default)]
+    pub rules: Vec<BridgeRuleInput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeBatchAddResponse {
+    pub ok: bool,
+    pub added: usize,
+    pub skipped_duplicates: usize,
+    pub group_id: String,
+    pub group_name: String,
+    pub pac_revision: u64,
+}
+
+pub type BridgeFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+pub trait ExtensionBridgeHandler: Send + Sync {
+    fn health(&self) -> BridgeHealthResponse;
+    fn list_groups(&self) -> Vec<BridgeGroupSummary>;
+    fn batch_add_rules(
+        &self,
+        req: BridgeBatchAddRequest,
+    ) -> BridgeFuture<Result<BridgeBatchAddResponse, String>>;
+}
+
+#[derive(Clone)]
+struct PacRouterState {
+    pac_state: SharedPacState,
+    bridge: Arc<RwLock<Option<Arc<dyn ExtensionBridgeHandler>>>>,
+}
+
+/// Strictly enforces that `/api/v1/*` requests originate from a loopback peer.
+pub(crate) fn is_loopback_peer(peer_addr: &SocketAddr) -> bool {
+    match peer_addr.ip() {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+    }
+}
+
+fn is_allowed_bridge_origin(origin: &str) -> bool {
+    let trimmed = origin.trim();
+    if trimmed.is_empty() || trimmed.contains('\r') || trimmed.contains('\n') {
+        return false;
+    }
+    trimmed.starts_with("chrome-extension://")
+        || trimmed.starts_with("moz-extension://")
+        || trimmed.starts_with("http://127.0.0.1")
+        || trimmed.starts_with("http://localhost")
+        || trimmed.starts_with("http://[::1]")
+}
+
+fn build_bridge_cors_headers(req_headers: &HeaderMap) -> HeaderMap {
+    let mut resp_headers = HeaderMap::new();
+    if let Some(origin) = req_headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        if is_allowed_bridge_origin(origin) {
+            if let Ok(val) = HeaderValue::from_str(origin.trim()) {
+                resp_headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+            }
+        }
+    }
+    resp_headers.insert(
+        HeaderName::from_static("access-control-allow-methods"),
+        HeaderValue::from_static("GET, POST, OPTIONS"),
+    );
+    resp_headers.insert(
+        HeaderName::from_static("access-control-allow-headers"),
+        HeaderValue::from_static("Content-Type"),
+    );
+    resp_headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    resp_headers
+}
+
+fn forbidden_non_loopback() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "ok": false,
+            "error": "Forbidden: /api/v1/* is restricted to loopback clients"
+        })),
+    )
+        .into_response()
+}
+
 async fn serve_pac(
-    State(state): State<SharedPacState>,
+    State(router_state): State<PacRouterState>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let host_header = headers.get(header::HOST).and_then(|v| v.to_str().ok());
-    let script = state.compiled_script();
+    let script = router_state.pac_state.compiled_script();
     let body = rewrite_pac_for_request_host(&script, host_header);
 
     let mut resp_headers = HeaderMap::new();
@@ -222,6 +350,125 @@ async fn serve_pac(
     resp_headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
 
     (StatusCode::OK, resp_headers, body)
+}
+
+async fn bridge_options(
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_loopback_peer(&peer_addr) {
+        return forbidden_non_loopback();
+    }
+    let resp_headers = build_bridge_cors_headers(&headers);
+    (StatusCode::NO_CONTENT, resp_headers).into_response()
+}
+
+async fn bridge_health(
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    State(router_state): State<PacRouterState>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_loopback_peer(&peer_addr) {
+        return forbidden_non_loopback();
+    }
+    let resp_headers = build_bridge_cors_headers(&headers);
+    let handler = router_state
+        .bridge
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+
+    match handler {
+        Some(h) => (StatusCode::OK, resp_headers, Json(h.health())).into_response(),
+        None => (
+            StatusCode::OK,
+            resp_headers,
+            Json(BridgeHealthResponse {
+                status: "ok".to_string(),
+                app: if cfg!(feature = "core-mihomo") {
+                    "MeiRoute".to_string()
+                } else {
+                    "Mei PAC".to_string()
+                },
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                proxy_mode: "whitelist".to_string(),
+                pac_port: 0,
+                pac_revision: router_state.pac_state.revision(),
+            }),
+        )
+            .into_response(),
+    }
+}
+
+async fn bridge_list_groups(
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    State(router_state): State<PacRouterState>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_loopback_peer(&peer_addr) {
+        return forbidden_non_loopback();
+    }
+    let resp_headers = build_bridge_cors_headers(&headers);
+    let handler = router_state
+        .bridge
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+
+    match handler {
+        Some(h) => (StatusCode::OK, resp_headers, Json(h.list_groups())).into_response(),
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            resp_headers,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "Extension bridge is not attached"
+            })),
+        )
+            .into_response(),
+    }
+}
+
+async fn bridge_batch_add_rules(
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    State(router_state): State<PacRouterState>,
+    headers: HeaderMap,
+    Json(payload): Json<BridgeBatchAddRequest>,
+) -> Response {
+    if !is_loopback_peer(&peer_addr) {
+        return forbidden_non_loopback();
+    }
+    let resp_headers = build_bridge_cors_headers(&headers);
+    let handler = router_state
+        .bridge
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+
+    let Some(h) = handler else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            resp_headers,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "Extension bridge is not attached"
+            })),
+        )
+            .into_response();
+    };
+
+    match h.batch_add_rules(payload).await {
+        Ok(res) => (StatusCode::OK, resp_headers, Json(res)).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            resp_headers,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": err
+            })),
+        )
+            .into_response(),
+    }
 }
 
 async fn bind_with_fallback(policy: &ListenPolicy, preferred_port: u16) -> PacResult<TcpListener> {
@@ -257,6 +504,7 @@ pub struct PacServerHandle {
     port: u16,
     policy: ListenPolicy,
     state: SharedPacState,
+    bridge: Arc<RwLock<Option<Arc<dyn ExtensionBridgeHandler>>>>,
     shutdown_tx: Option<oneshot::Sender<()>>,
 }
 
@@ -287,6 +535,11 @@ impl PacServerHandle {
         self.state.update(input)
     }
 
+    pub fn set_bridge_handler(&self, handler: Arc<dyn ExtensionBridgeHandler>) {
+        let mut guard = self.bridge.write().unwrap_or_else(|p| p.into_inner());
+        *guard = Some(handler);
+    }
+
     pub fn shutdown(mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
@@ -308,27 +561,58 @@ impl PacServer {
         port: u16,
         state: SharedPacState,
     ) -> PacResult<PacServerHandle> {
+        Self::start_with_bridge(policy, port, state, None).await
+    }
+
+    pub async fn start_with_bridge(
+        policy: ListenPolicy,
+        port: u16,
+        state: SharedPacState,
+        bridge: Option<Arc<dyn ExtensionBridgeHandler>>,
+    ) -> PacResult<PacServerHandle> {
         let listener = bind_with_fallback(&policy, port).await?;
         let actual_port = listener.local_addr()?.port();
 
+        let bridge_slot = Arc::new(RwLock::new(bridge));
+        let router_state = PacRouterState {
+            pac_state: state.clone(),
+            bridge: Arc::clone(&bridge_slot),
+        };
+
         let router = Router::new()
             .route("/proxy.pac", get(serve_pac))
-            .with_state(state.clone());
+            .route(
+                "/api/v1/health",
+                get(bridge_health).options(bridge_options),
+            )
+            .route(
+                "/api/v1/groups",
+                get(bridge_list_groups).options(bridge_options),
+            )
+            .route(
+                "/api/v1/rules/batch-add",
+                post(bridge_batch_add_rules).options(bridge_options),
+            )
+            .with_state(router_state);
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
         tokio::spawn(async move {
-            let _ = axum::serve(listener, router)
-                .with_graceful_shutdown(async {
-                    let _ = shutdown_rx.await;
-                })
-                .await;
+            let _ = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await;
         });
 
         Ok(PacServerHandle {
             port: actual_port,
             policy,
             state,
+            bridge: bridge_slot,
             shutdown_tx: Some(shutdown_tx),
         })
     }
@@ -508,6 +792,133 @@ mod tests {
         if resp.starts_with("HTTP/1.1 200") {
             assert!(resp.contains("PROXY 127.0.0.1:17890"));
         }
+
+        handle.shutdown();
+    }
+
+    struct MockBridge;
+
+    impl ExtensionBridgeHandler for MockBridge {
+        fn health(&self) -> BridgeHealthResponse {
+            BridgeHealthResponse {
+                status: "ok".to_string(),
+                app: "Mei PAC".to_string(),
+                version: "0.1.2".to_string(),
+                proxy_mode: "whitelist".to_string(),
+                pac_port: 17888,
+                pac_revision: 7,
+            }
+        }
+
+        fn list_groups(&self) -> Vec<BridgeGroupSummary> {
+            vec![BridgeGroupSummary {
+                id: "grp_gh".to_string(),
+                name: "GitHub".to_string(),
+                category: "dev".to_string(),
+                enabled: true,
+                is_preset: false,
+                rule_count: 1,
+            }]
+        }
+
+        fn batch_add_rules(
+            &self,
+            req: BridgeBatchAddRequest,
+        ) -> BridgeFuture<Result<BridgeBatchAddResponse, String>> {
+            Box::pin(async move {
+                let count = req.domains.len() + req.rules.len();
+                Ok(BridgeBatchAddResponse {
+                    ok: true,
+                    added: count,
+                    skipped_duplicates: 0,
+                    group_id: req.group_id.unwrap_or_else(|| "grp_new".to_string()),
+                    group_name: req.new_group_name.unwrap_or_else(|| "Extension".to_string()),
+                    pac_revision: 8,
+                })
+            })
+        }
+    }
+
+    #[test]
+    fn test_is_loopback_peer_rejects_lan_and_public_ips() {
+        assert!(is_loopback_peer(&"127.0.0.1:54321".parse().unwrap()));
+        assert!(is_loopback_peer(&"[::1]:54321".parse().unwrap()));
+        assert!(is_loopback_peer(&"[::ffff:127.0.0.1]:54321".parse().unwrap()));
+
+        assert!(!is_loopback_peer(&"192.168.1.20:54321".parse().unwrap()));
+        assert!(!is_loopback_peer(&"10.0.0.5:54321".parse().unwrap()));
+        assert!(!is_loopback_peer(&"8.8.8.8:54321".parse().unwrap()));
+        assert!(!is_loopback_peer(&"[fd00::1]:54321".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn test_extension_bridge_endpoints_and_cors() {
+        let state = SharedPacState::new(sample_input());
+        let handle = PacServer::start_with_bridge(
+            ListenPolicy::LoopbackOnly,
+            0,
+            state,
+            Some(Arc::new(MockBridge)),
+        )
+        .await
+        .expect("PAC server with bridge should start");
+        let port = handle.port();
+
+        // 1. GET /api/v1/health with chrome-extension Origin
+        let mut s1 = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let req1 = format!(
+            "GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: chrome-extension://abcdef123456\r\nConnection: close\r\n\r\n"
+        );
+        s1.write_all(req1.as_bytes()).await.unwrap();
+        let mut resp1 = String::new();
+        s1.read_to_string(&mut resp1).await.unwrap();
+        assert!(resp1.starts_with("HTTP/1.1 200"), "health failed: {resp1}");
+        assert!(
+            resp1
+                .to_ascii_lowercase()
+                .contains("access-control-allow-origin: chrome-extension://abcdef123456"),
+            "missing CORS header: {resp1}"
+        );
+        assert!(resp1.contains("\"pac_revision\":7"));
+
+        // 2. GET /api/v1/groups
+        let mut s2 = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let req2 = format!(
+            "GET /api/v1/groups HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        );
+        s2.write_all(req2.as_bytes()).await.unwrap();
+        let mut resp2 = String::new();
+        s2.read_to_string(&mut resp2).await.unwrap();
+        assert!(resp2.starts_with("HTTP/1.1 200"), "groups failed: {resp2}");
+        assert!(resp2.contains("\"id\":\"grp_gh\""));
+
+        // 3. OPTIONS preflight for /api/v1/rules/batch-add
+        let mut s3 = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let req3 = format!(
+            "OPTIONS /api/v1/rules/batch-add HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: chrome-extension://abcdef123456\r\nConnection: close\r\n\r\n"
+        );
+        s3.write_all(req3.as_bytes()).await.unwrap();
+        let mut resp3 = String::new();
+        s3.read_to_string(&mut resp3).await.unwrap();
+        assert!(resp3.starts_with("HTTP/1.1 204"), "preflight failed: {resp3}");
+        assert!(resp3
+            .to_ascii_lowercase()
+            .contains("access-control-allow-methods: get, post, options"));
+
+        // 4. POST /api/v1/rules/batch-add
+        let body = r#"{"group_id":"grp_gh","domains":["shopify.com","gemini.google.com"]}"#;
+        let mut s4 = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let req4 = format!(
+            "POST /api/v1/rules/batch-add HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:5173\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        s4.write_all(req4.as_bytes()).await.unwrap();
+        let mut resp4 = String::new();
+        s4.read_to_string(&mut resp4).await.unwrap();
+        assert!(resp4.starts_with("HTTP/1.1 200"), "batch-add failed: {resp4}");
+        assert!(resp4.contains("\"added\":2"));
+        assert!(resp4.contains("\"pac_revision\":8"));
 
         handle.shutdown();
     }

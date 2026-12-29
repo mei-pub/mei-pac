@@ -10,15 +10,19 @@ import {
   CornerDownRight,
   Library,
   SlidersHorizontal,
+  Download,
+  Upload,
 } from "lucide-react";
 import type {
   AppGroup,
   AppStateSnapshot,
+  PacImportStrategy,
   RuleAction,
   RuleItem,
   RuleType,
 } from "../types/ipc";
 import { Badge, Modal, Switch } from "../components/UiPrimitives";
+import { PacImportModal } from "../components/PacImportModal";
 
 interface RulesPageProps {
   hasEmbeddedCore: boolean;
@@ -32,6 +36,14 @@ interface RulesPageProps {
     ruleType: RuleType;
     value: string;
     action: RuleAction;
+    targetId: string | null;
+  }) => Promise<void>;
+  onExportPac: () => Promise<void>;
+  onImportPac: (params: {
+    pacContent: string;
+    strategy: PacImportStrategy;
+    targetGroupId: string | null;
+    newGroupName: string | null;
     targetId: string | null;
   }) => Promise<void>;
 }
@@ -57,6 +69,8 @@ export function RulesPage({
   onDeleteCustomGroup,
   onToggleGroupEnabled,
   onQuickAddRule,
+  onExportPac,
+  onImportPac,
 }: RulesPageProps) {
   const [search, setSearch] = useState("");
   const [showAllPresets, setShowAllPresets] = useState(false);
@@ -74,6 +88,9 @@ export function RulesPage({
   const [createOpen, setCreateOpen] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
   const [newGroupCategory, setNewGroupCategory] = useState("自定义应用");
+
+  // PAC import modal state
+  const [pacImportOpen, setPacImportOpen] = useState(false);
 
   // Built-in preset library modal state
   const [libraryOpen, setLibraryOpen] = useState(false);
@@ -266,6 +283,27 @@ export function RulesPage({
                 已启 {enabledPresetCount}/{presetGroups.length}
               </span>
             </button>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPacImportOpen(true)}
+                className="btn-secondary flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium"
+              >
+                <Upload className="h-3.5 w-3.5" strokeWidth={1.5} />
+                <span>导入 PAC</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void onExportPac();
+                }}
+                className="btn-secondary flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium"
+              >
+                <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
+                <span>导出 PAC</span>
+              </button>
+            </div>
 
             <div className="relative">
               <Search
@@ -772,6 +810,14 @@ export function RulesPage({
           </div>
         </div>
       </Modal>
+
+      <PacImportModal
+        open={pacImportOpen}
+        onClose={() => setPacImportOpen(false)}
+        groups={snapshot.groups}
+        defaultGroupId={selectedGroup && !selectedGroup.is_preset ? selectedGroup.id : null}
+        onImport={onImportPac}
+      />
     </div>
   );
 }
