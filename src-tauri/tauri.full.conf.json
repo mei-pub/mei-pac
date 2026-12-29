@@ -16,6 +16,13 @@
   "bundle": {
     "externalBin": [
       "binaries/mihomo"
+    ],
+    "icon": [
+      "icons-meiroute/32x32.png",
+      "icons-meiroute/128x128.png",
+      "icons-meiroute/128x128@2x.png",
+      "icons-meiroute/icon.icns",
+      "icons-meiroute/icon.ico"
     ]
   }
 }
