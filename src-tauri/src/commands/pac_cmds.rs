@@ -209,6 +209,19 @@ pub fn hide_tray_popover(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn resize_tray_popover(app: AppHandle, height: f64) -> Result<(), String> {
+    if let Some(popover) = app.get_webview_window("tray-popover") {
+        let clamped_h = height.clamp(280.0, 760.0);
+        #[cfg(feature = "core-mihomo")]
+        let target_w = 360.0;
+        #[cfg(not(feature = "core-mihomo"))]
+        let target_w = 324.0;
+        let _ = popover.set_size(tauri::LogicalSize::new(target_w, clamped_h));
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub fn safe_quit(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
     state.shutdown_cleanup();
     app.exit(0);
@@ -267,8 +280,23 @@ pub(crate) fn sync_extension_dir(source_dir: &Path, target_dir: &Path) -> Result
     copy_dir_recursive(source_dir, target_dir)
 }
 
+fn resolve_preferred_extension_target_dirs(app: &AppHandle, data_dir: &Path) -> Vec<PathBuf> {
+    let mut targets = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        // macOS Chrome/Edge file picker hides ~/Library by default; sync into ~/Documents/MeiSmartHelper first
+        if let Ok(doc_dir) = app.path().document_dir() {
+            targets.push(doc_dir.join("MeiSmartHelper"));
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+    targets.push(data_dir.join("browser-extension"));
+    targets
+}
+
 fn resolve_and_sync_extension_dir(app: &AppHandle, data_dir: &Path) -> (PathBuf, bool) {
-    let target_dir = data_dir.join("browser-extension");
+    let target_dirs = resolve_preferred_extension_target_dirs(app, data_dir);
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(resource_dir) = app.path().resource_dir() {
         candidates.push(resource_dir.join("browser-extension"));
@@ -276,18 +304,36 @@ fn resolve_and_sync_extension_dir(app: &AppHandle, data_dir: &Path) -> (PathBuf,
     }
     candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../browser-extension"));
 
-    for candidate in candidates {
-        if candidate.join("manifest.json").is_file() {
-            if sync_extension_dir(&candidate, &target_dir).is_ok()
+    for target_dir in &target_dirs {
+        for candidate in &candidates {
+            if candidate.join("manifest.json").is_file()
+                && sync_extension_dir(candidate, target_dir).is_ok()
                 && target_dir.join("manifest.json").is_file()
             {
-                return (target_dir, true);
+                return (target_dir.clone(), true);
             }
         }
     }
 
-    let exists = target_dir.join("manifest.json").is_file();
-    (target_dir, exists)
+    for target_dir in &target_dirs {
+        if target_dir.join("manifest.json").is_file() {
+            return (target_dir.clone(), true);
+        }
+    }
+
+    let fallback = target_dirs
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| data_dir.join("browser-extension"));
+    (fallback, false)
+}
+
+#[tauri::command]
+pub async fn save_browser_groups(
+    state: State<'_, Arc<AppState>>,
+    groups: Vec<AppGroup>,
+) -> Result<AppStateSnapshot, String> {
+    state.save_browser_groups(groups).await
 }
 
 #[tauri::command]

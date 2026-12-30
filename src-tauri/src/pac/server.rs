@@ -1,9 +1,9 @@
-use crate::model::{ListenPolicy, RuleAction, RuleType};
+use crate::model::{AppGroup, ListenPolicy, RuleAction, RuleType, BROWSER_DEFAULT_GROUP_ID};
 use crate::pac::compiler::{compile_pac, PacCompileInput};
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Path as AxumPath, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -212,6 +212,12 @@ pub struct BridgeHealthResponse {
     pub proxy_mode: String,
     pub pac_port: u16,
     pub pac_revision: u64,
+    #[serde(default)]
+    pub browser_proxy_port: u16,
+    #[serde(default)]
+    pub browser_channels_count: usize,
+    #[serde(default)]
+    pub has_embedded_core: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,12 +231,90 @@ pub struct BridgeGroupSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeBrowserChannel {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub strategy_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeBrowserStateResponse {
+    pub browser_proxy_port: u16,
+    pub has_embedded_core: bool,
+    pub default_group_id: String,
+    pub channels: Vec<BridgeBrowserChannel>,
+    pub groups: Vec<AppGroup>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeMatchGroupRequest {
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub hosts: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeMatchGroupResponse {
+    pub group_id: String,
+    pub group_name: String,
+    pub matched_by: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BridgeRuleInput {
     pub pattern: String,
     #[serde(default)]
     pub rule_type: Option<RuleType>,
     #[serde(default)]
     pub action: Option<RuleAction>,
+    #[serde(default)]
+    pub target_id: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeBrowserAddRulesRequest {
+    #[serde(default)]
+    pub group_id: Option<String>,
+    #[serde(default)]
+    pub new_group_name: Option<String>,
+    #[serde(default)]
+    pub target_id: Option<String>,
+    #[serde(default)]
+    pub rules: Vec<BridgeRuleInput>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeBrowserUpdateRuleRequest {
+    #[serde(default)]
+    pub pattern: Option<String>,
+    #[serde(default)]
+    pub rule_type: Option<RuleType>,
+    #[serde(default)]
+    pub action: Option<RuleAction>,
+    #[serde(default)]
+    pub target_id: Option<Option<String>>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub new_group_id: Option<String>,
+    #[serde(default)]
+    pub note: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeBrowserMutationResponse {
+    pub ok: bool,
+    pub added: usize,
+    pub skipped_duplicates: usize,
+    pub group_id: String,
+    pub group_name: String,
+    #[serde(default)]
+    pub rule_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -268,6 +352,49 @@ pub trait ExtensionBridgeHandler: Send + Sync {
         &self,
         req: BridgeBatchAddRequest,
     ) -> BridgeFuture<Result<BridgeBatchAddResponse, String>>;
+
+    fn browser_state(&self) -> BridgeBrowserStateResponse {
+        BridgeBrowserStateResponse {
+            browser_proxy_port: 17895,
+            has_embedded_core: cfg!(feature = "core-mihomo"),
+            default_group_id: BROWSER_DEFAULT_GROUP_ID.to_string(),
+            channels: Vec::new(),
+            groups: Vec::new(),
+        }
+    }
+
+    fn match_browser_group(&self, _req: BridgeMatchGroupRequest) -> BridgeMatchGroupResponse {
+        BridgeMatchGroupResponse {
+            group_id: BROWSER_DEFAULT_GROUP_ID.to_string(),
+            group_name: "浏览器默认".to_string(),
+            matched_by: "default".to_string(),
+            reason: "未匹配到特定分组，已自动归入内置默认分组".to_string(),
+        }
+    }
+
+    fn browser_add_rules(
+        &self,
+        _req: BridgeBrowserAddRulesRequest,
+    ) -> BridgeFuture<Result<BridgeBrowserMutationResponse, String>> {
+        Box::pin(async { Err("Browser bridge not implemented".to_string()) })
+    }
+
+    fn browser_update_rule(
+        &self,
+        _group_id: String,
+        _rule_id: String,
+        _req: BridgeBrowserUpdateRuleRequest,
+    ) -> BridgeFuture<Result<BridgeBrowserMutationResponse, String>> {
+        Box::pin(async { Err("Browser bridge not implemented".to_string()) })
+    }
+
+    fn browser_delete_rule(
+        &self,
+        _group_id: String,
+        _rule_id: String,
+    ) -> BridgeFuture<Result<BridgeBrowserMutationResponse, String>> {
+        Box::pin(async { Err("Browser bridge not implemented".to_string()) })
+    }
 }
 
 #[derive(Clone)]
@@ -309,7 +436,7 @@ fn build_bridge_cors_headers(req_headers: &HeaderMap) -> HeaderMap {
     }
     resp_headers.insert(
         HeaderName::from_static("access-control-allow-methods"),
-        HeaderValue::from_static("GET, POST, OPTIONS"),
+        HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"),
     );
     resp_headers.insert(
         HeaderName::from_static("access-control-allow-headers"),
@@ -394,6 +521,9 @@ async fn bridge_health(
                 proxy_mode: "whitelist".to_string(),
                 pac_port: 0,
                 pac_revision: router_state.pac_state.revision(),
+                browser_proxy_port: 17895,
+                browser_channels_count: 0,
+                has_embedded_core: cfg!(feature = "core-mihomo"),
             }),
         )
             .into_response(),
@@ -466,6 +596,173 @@ async fn bridge_batch_add_rules(
                 "ok": false,
                 "error": err
             })),
+        )
+            .into_response(),
+    }
+}
+
+async fn bridge_browser_state(
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    State(router_state): State<PacRouterState>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_loopback_peer(&peer_addr) {
+        return forbidden_non_loopback();
+    }
+    let resp_headers = build_bridge_cors_headers(&headers);
+    let handler = router_state
+        .bridge
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+
+    match handler {
+        Some(h) => (StatusCode::OK, resp_headers, Json(h.browser_state())).into_response(),
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            resp_headers,
+            Json(serde_json::json!({ "ok": false, "error": "Extension bridge is not attached" })),
+        )
+            .into_response(),
+    }
+}
+
+async fn bridge_browser_match_group(
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    State(router_state): State<PacRouterState>,
+    headers: HeaderMap,
+    Json(payload): Json<BridgeMatchGroupRequest>,
+) -> Response {
+    if !is_loopback_peer(&peer_addr) {
+        return forbidden_non_loopback();
+    }
+    let resp_headers = build_bridge_cors_headers(&headers);
+    let handler = router_state
+        .bridge
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+
+    match handler {
+        Some(h) => (
+            StatusCode::OK,
+            resp_headers,
+            Json(h.match_browser_group(payload)),
+        )
+            .into_response(),
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            resp_headers,
+            Json(serde_json::json!({ "ok": false, "error": "Extension bridge is not attached" })),
+        )
+            .into_response(),
+    }
+}
+
+async fn bridge_browser_add_rules(
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    State(router_state): State<PacRouterState>,
+    headers: HeaderMap,
+    Json(payload): Json<BridgeBrowserAddRulesRequest>,
+) -> Response {
+    if !is_loopback_peer(&peer_addr) {
+        return forbidden_non_loopback();
+    }
+    let resp_headers = build_bridge_cors_headers(&headers);
+    let handler = router_state
+        .bridge
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+
+    let Some(h) = handler else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            resp_headers,
+            Json(serde_json::json!({ "ok": false, "error": "Extension bridge is not attached" })),
+        )
+            .into_response();
+    };
+
+    match h.browser_add_rules(payload).await {
+        Ok(res) => (StatusCode::OK, resp_headers, Json(res)).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            resp_headers,
+            Json(serde_json::json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+async fn bridge_browser_update_rule(
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    State(router_state): State<PacRouterState>,
+    AxumPath((group_id, rule_id)): AxumPath<(String, String)>,
+    headers: HeaderMap,
+    Json(payload): Json<BridgeBrowserUpdateRuleRequest>,
+) -> Response {
+    if !is_loopback_peer(&peer_addr) {
+        return forbidden_non_loopback();
+    }
+    let resp_headers = build_bridge_cors_headers(&headers);
+    let handler = router_state
+        .bridge
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+
+    let Some(h) = handler else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            resp_headers,
+            Json(serde_json::json!({ "ok": false, "error": "Extension bridge is not attached" })),
+        )
+            .into_response();
+    };
+
+    match h.browser_update_rule(group_id, rule_id, payload).await {
+        Ok(res) => (StatusCode::OK, resp_headers, Json(res)).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            resp_headers,
+            Json(serde_json::json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+async fn bridge_browser_delete_rule(
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    State(router_state): State<PacRouterState>,
+    AxumPath((group_id, rule_id)): AxumPath<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_loopback_peer(&peer_addr) {
+        return forbidden_non_loopback();
+    }
+    let resp_headers = build_bridge_cors_headers(&headers);
+    let handler = router_state
+        .bridge
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+
+    let Some(h) = handler else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            resp_headers,
+            Json(serde_json::json!({ "ok": false, "error": "Extension bridge is not attached" })),
+        )
+            .into_response();
+    };
+
+    match h.browser_delete_rule(group_id, rule_id).await {
+        Ok(res) => (StatusCode::OK, resp_headers, Json(res)).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            resp_headers,
+            Json(serde_json::json!({ "ok": false, "error": err })),
         )
             .into_response(),
     }
@@ -592,6 +889,24 @@ impl PacServer {
             .route(
                 "/api/v1/rules/batch-add",
                 post(bridge_batch_add_rules).options(bridge_options),
+            )
+            .route(
+                "/api/v1/browser/state",
+                get(bridge_browser_state).options(bridge_options),
+            )
+            .route(
+                "/api/v1/browser/match-group",
+                post(bridge_browser_match_group).options(bridge_options),
+            )
+            .route(
+                "/api/v1/browser/rules",
+                post(bridge_browser_add_rules).options(bridge_options),
+            )
+            .route(
+                "/api/v1/browser/rules/{group_id}/{rule_id}",
+                put(bridge_browser_update_rule)
+                    .delete(bridge_browser_delete_rule)
+                    .options(bridge_options),
             )
             .with_state(router_state);
 
@@ -807,6 +1122,9 @@ mod tests {
                 proxy_mode: "whitelist".to_string(),
                 pac_port: 17888,
                 pac_revision: 7,
+                browser_proxy_port: 17895,
+                browser_channels_count: 1,
+                has_embedded_core: cfg!(feature = "core-mihomo"),
             }
         }
 
@@ -903,7 +1221,7 @@ mod tests {
         assert!(resp3.starts_with("HTTP/1.1 204"), "preflight failed: {resp3}");
         assert!(resp3
             .to_ascii_lowercase()
-            .contains("access-control-allow-methods: get, post, options"));
+            .contains("access-control-allow-methods: get, post, put, delete, options"));
 
         // 4. POST /api/v1/rules/batch-add
         let body = r#"{"group_id":"grp_gh","domains":["shopify.com","gemini.google.com"]}"#;

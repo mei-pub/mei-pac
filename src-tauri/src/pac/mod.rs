@@ -10,7 +10,9 @@ pub use compiler::{
 pub use evaluator::{evaluate_url, PacEvalResult};
 pub use importer::{parse_pac_rules, PacImportStrategy, ParsedPacRule};
 pub use server::{
-    BridgeBatchAddRequest, BridgeBatchAddResponse, BridgeFuture, BridgeGroupSummary,
-    BridgeHealthResponse, BridgeRuleInput, ExtensionBridgeHandler, PacError, PacResult, PacServer,
-    PacServerHandle, SharedPacState,
+    BridgeBatchAddRequest, BridgeBatchAddResponse, BridgeBrowserAddRulesRequest,
+    BridgeBrowserChannel, BridgeBrowserMutationResponse, BridgeBrowserStateResponse,
+    BridgeBrowserUpdateRuleRequest, BridgeFuture, BridgeGroupSummary, BridgeHealthResponse,
+    BridgeMatchGroupRequest, BridgeMatchGroupResponse, BridgeRuleInput, ExtensionBridgeHandler,
+    PacError, PacResult, PacServer, PacServerHandle, SharedPacState,
 };

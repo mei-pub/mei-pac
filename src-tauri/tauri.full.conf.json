@@ -3,13 +3,14 @@
   "productName": "MeiRoute",
   "identifier": "com.mei.route",
   "app": {
+    "macOSPrivateApi": true,
     "windows": [
       {
         "title": "MeiRoute",
-        "width": 1120,
-        "height": 760,
-        "minWidth": 560,
-        "minHeight": 440
+        "width": 1280,
+        "height": 860,
+        "minWidth": 640,
+        "minHeight": 520
       }
     ]
   },

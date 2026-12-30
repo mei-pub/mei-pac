@@ -13,14 +13,18 @@ import {
   AppWindow,
   RefreshCw,
   Search,
+  Maximize2,
 } from "lucide-react";
 import type {
   AppStateSnapshot,
   DiscoveryMode,
   DiscoveryProbeResult,
+  DiscoveryTelemetrySnapshot,
   ProbeStatus,
 } from "../types/ipc";
+import { getDiscoveryTelemetry, openDiscoveryRadarWindow } from "../api/tauri";
 import { RadarIllustration } from "../components/BrandLogo";
+import { DiscoveryResultTable } from "../components/DiscoveryResultTable";
 import { Badge, Switch } from "../components/UiPrimitives";
 
 interface DiscoveryPageProps {
@@ -41,6 +45,7 @@ interface DiscoveryPageProps {
     domains: string[];
     asSuffix: boolean;
   }) => Promise<void>;
+  onPruneRules: (domains: string[]) => Promise<void>;
 }
 
 const PROBE_STATUS_LABEL: Record<ProbeStatus, string> = {
@@ -60,9 +65,11 @@ export function DiscoveryPage({
   onStartDiscovery,
   onStopAndProbe,
   onApplySuggestions,
+  onPruneRules,
 }: DiscoveryPageProps) {
   const status = snapshot.discovery_status;
   const [selectedMode, setSelectedMode] = useState<DiscoveryMode>(status.mode || "incremental");
+  const isPrunePath = selectedMode === "prune";
   const [scopeMode, setScopeMode] = useState<"global" | "app">(
     status.target_app ? "app" : "global",
   );
@@ -74,6 +81,26 @@ export function DiscoveryPage({
     status.target_app ?? null,
   );
   const [busy, setBusy] = useState(false);
+  const [telemetry, setTelemetry] = useState<DiscoveryTelemetrySnapshot | null>(null);
+
+  useEffect(() => {
+    if (!status.active) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const snap = await getDiscoveryTelemetry();
+        if (!cancelled) setTelemetry(snap);
+      } catch {
+        // ignore transient poll errors
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 600);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [status.active]);
 
   // Selection & merge controls for probe result
   const [selectedHosts, setSelectedHosts] = useState<Record<string, boolean>>({});
@@ -180,6 +207,7 @@ export function DiscoveryPage({
     setBusy(true);
     try {
       setSelectedHosts({});
+      setTelemetry(null);
       setLastSessionTargetApp(effectiveTargetApp);
       await onStartDiscovery(
         selectedMode,
@@ -196,6 +224,12 @@ export function DiscoveryPage({
     try {
       setSelectedHosts({});
       await onStopAndProbe();
+      try {
+        const finalSnap = await getDiscoveryTelemetry();
+        if (finalSnap.events.length > 0) setTelemetry(finalSnap);
+      } catch {
+        // ignore
+      }
     } finally {
       setBusy(false);
     }
@@ -231,9 +265,9 @@ export function DiscoveryPage({
   };
 
   return (
-    <div className="animate-fade-slide space-y-5">
+    <div className="animate-fade-slide flex h-full min-h-0 flex-col gap-3">
       {/* Mode Selector + Radar Control Card */}
-      <section className="surface-card rounded-xl p-5">
+      <section className="surface-card shrink-0 rounded-xl p-4">
         <div className="flex flex-col items-start justify-between gap-5 md:flex-row md:items-center">
           <div className="flex items-center gap-4">
             <div className="text-[var(--primary)]">
@@ -267,7 +301,12 @@ export function DiscoveryPage({
                   <span>观察端口：:{status.observer_port ?? "--"}</span>
                   <span>已捕获域名：{status.captured_count} 个</span>
                   <span>
-                    当前模式：{status.mode === "incremental" ? "增量发现" : "全量发现"}
+                    当前模式：
+                    {status.mode === "prune"
+                      ? "减量探测（直连回迁）"
+                      : status.mode === "incremental"
+                        ? "增量发现"
+                        : "全量发现"}
                   </span>
                 </div>
               )}
@@ -404,55 +443,187 @@ export function DiscoveryPage({
           )}
         </div>
 
-        {/* Mode Radio Cards */}
-        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <button
-            type="button"
-            disabled={status.active}
-            onClick={() => setSelectedMode("incremental")}
-            className={`cursor-pointer rounded-xl border p-3.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-              selectedMode === "incremental"
-                ? "border-[var(--primary)] bg-[var(--primary-soft)]/50"
-                : "border-[var(--border-subtle)] bg-[var(--bg-app)]/60 hover:border-[var(--border-strong)]"
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[var(--text-primary)]">
-                增量发现（基于当前智能连接 PAC）
-              </span>
-              <Badge tone="primary">推荐</Badge>
+        {/* Two-Path Selector: 增量探测 vs 减量探测 */}
+        <div className="mt-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-[var(--text-primary)]">探测路径</span>
+            <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
+              <button
+                type="button"
+                disabled={status.active}
+                onClick={() => {
+                  if (selectedMode === "prune") setSelectedMode("incremental");
+                }}
+                className={`flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                  !isPrunePath
+                    ? "bg-[var(--primary)] text-white"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <span>增量探测（补漏加代理）</span>
+              </button>
+              <button
+                type="button"
+                disabled={status.active}
+                onClick={() => setSelectedMode("prune")}
+                className={`flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                  isPrunePath
+                    ? "bg-emerald-600 text-white"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <span>减量探测（直连回迁）</span>
+              </button>
             </div>
-            <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-              保留当前已生效的智能连接规则，仅捕捉落入直连兜底的新域名，快速查漏补缺。
-            </p>
-          </button>
+          </div>
 
-          <button
-            type="button"
-            disabled={status.active}
-            onClick={() => setSelectedMode("full_direct")}
-            className={`cursor-pointer rounded-xl border p-3.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-              selectedMode === "full_direct"
-                ? "border-[var(--warning)] bg-[var(--warning-soft)]/50"
-                : "border-[var(--border-subtle)] bg-[var(--bg-app)]/60 hover:border-[var(--border-strong)]"
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[var(--text-primary)]">
-                全量发现（纯 Direct 隔离观察）
-              </span>
-              <Badge tone="warning">全量排查</Badge>
+          {!isPrunePath ? (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <button
+                type="button"
+                disabled={status.active}
+                onClick={() => setSelectedMode("incremental")}
+                className={`cursor-pointer rounded-xl border p-3.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                  selectedMode === "incremental"
+                    ? "border-[var(--primary)] bg-[var(--primary-soft)]/50"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-app)]/60 hover:border-[var(--border-strong)]"
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[var(--text-primary)]">
+                    增量发现（基于当前智能连接 PAC）
+                  </span>
+                  <Badge tone="primary">推荐</Badge>
+                </div>
+                <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                  保留当前已生效的智能连接规则，仅捕捉落入直连兜底的新域名，快速查漏补缺。
+                </p>
+              </button>
+
+              <button
+                type="button"
+                disabled={status.active}
+                onClick={() => setSelectedMode("full_direct")}
+                className={`cursor-pointer rounded-xl border p-3.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                  selectedMode === "full_direct"
+                    ? "border-[var(--warning)] bg-[var(--warning-soft)]/50"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-app)]/60 hover:border-[var(--border-strong)]"
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[var(--text-primary)]">
+                    全量发现（纯 Direct 隔离观察）
+                  </span>
+                  <Badge tone="warning">全量排查</Badge>
+                </div>
+                <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                  临时绕过现有规则以纯直连观察目标应用全部请求，适合全新应用的完整域名梳理。
+                </p>
+              </button>
             </div>
-            <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-              临时绕过现有规则以纯直连观察目标应用全部请求，适合全新应用的完整域名梳理。
-            </p>
-          </button>
+          ) : (
+            <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/5 p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--text-primary)]">
+                  减量探测（规则瘦身 · 直连回迁）
+                </span>
+                <Badge tone="success">优化直连体验</Badge>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                自动对现有代理规则（尤其是 IP 地址与历史域名）及当前走代理的活跃连接重新进行直连可达性探测；筛选出如今已可直接连通的目标，支持一键移出/禁用代理规则并回归直连。
+              </p>
+            </div>
+          )}
         </div>
       </section>
 
-      {/* Probe Results Section */}
-      {probeResult && (
-        <section className="surface-card overflow-hidden rounded-xl">
+      {/* Compact Zero-Scroll Whitebox Radar Summary + Monitor-Overlay Launcher */}
+      {telemetry && (status.active || telemetry.events.length > 0) && (() => {
+        const isTelemetryPrune = telemetry.mode === "prune";
+        const recommendedList = telemetry.events.filter((e) =>
+          isTelemetryPrune
+            ? e.direct_status === "reachable"
+            : (e.direct_status === "timeout" ||
+                e.direct_status === "reset" ||
+                e.direct_status === "tls_error" ||
+                e.direct_status === "dns_error") &&
+              e.proxy_status === "reachable",
+        );
+        return (
+          <section className="relative shrink-0 overflow-hidden rounded-xl border border-sky-400/35 bg-[#121c2e] px-4 py-3 text-slate-100 shadow-[0_8px_24px_rgba(2,6,23,0.22)]">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <span className="relative flex h-3 w-3 shrink-0">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-sky-400 opacity-75" />
+                  <span className="relative inline-flex h-3 w-3 rounded-full bg-sky-400 shadow-[0_0_8px_#38bdf8]" />
+                </span>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-xs font-semibold tracking-wider text-sky-200">
+                      WHITEBOX TELEMETRY RADAR
+                    </span>
+                    <span className="rounded border border-slate-500/50 bg-[#1b2a44] px-1.5 py-0.5 font-mono text-[10px] text-slate-200">
+                      {isTelemetryPrune
+                        ? `RULES ${telemetry.source_counts.rules ?? 0} · MIHOMO ${telemetry.source_counts.mihomo}`
+                        : `OBS ${telemetry.source_counts.observer} · MIHOMO ${telemetry.source_counts.mihomo} · SOCK ${telemetry.source_counts.socket}`}
+                    </span>
+                  </div>
+                  <p className="mt-1 font-mono text-[11px] text-slate-300">
+                    已捕获 <strong className="text-white">{telemetry.events.length}</strong> 条 ·
+                    {isTelemetryPrune ? "建议直连 " : "建议代理 "}
+                    <strong className={isTelemetryPrune ? "text-sky-300" : "text-amber-300"}>
+                      {recommendedList.length}
+                    </strong>{" "}
+                    条
+                    {recommendedList.length > 0 && (
+                      <>
+                        {" "}
+                        · 最新：
+                        <span className={isTelemetryPrune ? "text-sky-200" : "text-amber-200"}>
+                          {recommendedList
+                            .slice(0, 3)
+                            .map((r) => r.host)
+                            .join(" / ")}
+                        </span>
+                      </>
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void openDiscoveryRadarWindow()}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-sky-400/50 bg-sky-500/20 px-4 py-2 font-mono text-xs font-semibold text-sky-100 shadow-[0_0_16px_rgba(56,189,248,0.2)] transition-colors hover:bg-sky-500/30"
+              >
+                <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>打开全屏白盒探测台</span>
+              </button>
+            </div>
+          </section>
+        );
+      })()}
+
+      {/* Shared Reusable Results & Multi-Batch Commit Table right inside DiscoveryPage */}
+      {telemetry && telemetry.events.length > 0 && (
+        <section className="surface-card flex min-h-0 flex-1 flex-col rounded-xl p-3.5">
+          <DiscoveryResultTable
+            variant="page"
+            mode={telemetry.mode}
+            events={telemetry.events}
+            targetApp={telemetry.target_app}
+            groups={snapshot.groups}
+            targetOptions={targetOptions}
+            defaultNewGroupName={lastSessionTargetApp}
+            onApplySuggestions={onApplySuggestions}
+            onPruneRules={onPruneRules}
+          />
+        </section>
+      )}
+
+      {/* Probe Results Section (only when no live telemetry table is displayed) */}
+      {probeResult && !(telemetry && telemetry.events.length > 0) && (
+        <section className="surface-card flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3">
             <div>
               <div className="flex flex-wrap items-center gap-2">
@@ -646,8 +817,8 @@ export function DiscoveryPage({
         </section>
       )}
 
-      {/* Safety reminder when no probe result yet */}
-      {!probeResult && !status.active && (
+      {/* Safety reminder when no probe result or live telemetry yet */}
+      {!probeResult && !status.active && !(telemetry && telemetry.events.length > 0) && (
         <div className="flex items-center gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--text-secondary)]">
           <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--success)]" strokeWidth={1.5} />
           <span>

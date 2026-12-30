@@ -10,7 +10,7 @@ export type RuleType = "domain_exact" | "domain_suffix" | "ip_cidr" | "url_patte
 export type RuleAction = "proxy" | "direct";
 export type RuleSource = "manual" | "preset" | "discovery";
 export type ProxyProtocol = "http" | "socks5";
-export type DiscoveryMode = "incremental" | "full_direct";
+export type DiscoveryMode = "incremental" | "full_direct" | "prune";
 export type PacImportStrategy = "dedup_incremental" | "overwrite_group" | "clear_all_overwrite";
 
 export interface PacImportResult {
@@ -36,6 +36,7 @@ export type ListenPolicy =
 
 export type ChannelKind =
   | { type: "main_port" }
+  | { type: "browser_port" }
   | { type: "standalone_port"; port: number; listen_policy?: ListenPolicy | null };
 
 export interface NodeRef {
@@ -86,6 +87,8 @@ export interface AppSettings {
   pac_listen_policy: ListenPolicy;
   main_proxy_port: number;
   main_proxy_listen_policy: ListenPolicy;
+  browser_proxy_port: number;
+  browser_proxy_listen_policy: ListenPolicy;
   autostart: boolean;
   silent_start: boolean;
   theme: string;
@@ -99,6 +102,8 @@ export interface AppSettings {
   tun_dns_hijack: boolean;
   ipv6_enabled: boolean;
   delay_test_url: string;
+  tray_quick_actions?: string[];
+  auto_adapt_network_change?: boolean;
 }
 
 export interface RuleItem {
@@ -140,6 +145,7 @@ export interface PersistedState {
   settings: AppSettings;
   preset_overlay: PresetOverlay;
   custom_groups: AppGroup[];
+  browser_groups: AppGroup[];
   external_ports: ExternalPortConfig[];
   strategy_channels: StrategyChannel[];
 }
@@ -238,6 +244,45 @@ export interface DiscoveryProbeResult {
   captured_count: number;
   suggestions: ProbeSuggestion[];
   wildcard_suggestions: WildcardSuggestion[];
+}
+
+export interface LiveProbeEvent {
+  id: string;
+  timestamp_ms: number;
+  source: "observer" | "mihomo" | "socket" | string;
+  process_name?: string | null;
+  parent_process?: string | null;
+  pid?: number | null;
+  host: string;
+  resolved_ip?: string | null;
+  port: number;
+  protocol: string;
+  phase: "captured" | "probing" | "done" | string;
+  direct_status: ProbeStatus;
+  direct_latency_ms?: number | null;
+  proxy_status: ProbeStatus;
+  proxy_latency_ms?: number | null;
+  hit_count: number;
+  matched_target_app: boolean;
+  note?: string | null;
+}
+
+export interface DiscoverySourceCounts {
+  observer: number;
+  mihomo: number;
+  socket: number;
+  rules?: number;
+}
+
+export interface DiscoveryTelemetrySnapshot {
+  active: boolean;
+  mode: DiscoveryMode;
+  target_app?: string | null;
+  observer_port?: number | null;
+  remaining_secs: number;
+  timeout_secs: number;
+  source_counts: DiscoverySourceCounts;
+  events: LiveProbeEvent[];
 }
 
 // MeiRoute (embedded core) types:
@@ -368,5 +413,80 @@ export type PageId =
   | "logs"
   | "settings";
 
-export type ChannelsTab = "main" | "standalone";
+export type ChannelsTab = "main" | "browser" | "standalone";
 export type ThemeMode = "system" | "light" | "dark";
+
+export type TrayQuickActionId =
+  | "discovery_incremental"
+  | "discovery_full"
+  | "copy_browser_port"
+  | "copy_pac_url"
+  | "open_browser_channel"
+  | "open_rules"
+  | "open_connections"
+  | "open_logs"
+  | "toggle_autostart";
+
+export interface TrayQuickActionMeta {
+  id: TrayQuickActionId;
+  label: string;
+  description: string;
+  fullOnly?: boolean;
+}
+
+export const DEFAULT_TRAY_QUICK_ACTIONS: TrayQuickActionId[] = [
+  "discovery_incremental",
+  "copy_browser_port",
+  "copy_pac_url",
+];
+
+export const TRAY_QUICK_ACTION_CATALOG: TrayQuickActionMeta[] = [
+  {
+    id: "discovery_incremental",
+    label: "增量探测",
+    description: "一键开启增量自动探测并跳转到白盒实时探测台",
+  },
+  {
+    id: "discovery_full",
+    label: "全量探测",
+    description: "临时纯直连隔离排查新应用全部域名并打开白盒探测台",
+  },
+  {
+    id: "copy_browser_port",
+    label: "复制浏览器专属端口",
+    description: "一键复制浏览器专属多策略端口地址（如 127.0.0.1:17895）",
+    fullOnly: true,
+  },
+  {
+    id: "copy_pac_url",
+    label: "复制 PAC 地址",
+    description: "复制本地 PAC 规则脚本地址，方便给其他设备或工具使用",
+  },
+  {
+    id: "open_browser_channel",
+    label: "浏览器专属通道",
+    description: "直达「策略通道 → 浏览器专属端口」管理多策略与浏览器规则",
+    fullOnly: true,
+  },
+  {
+    id: "open_rules",
+    label: "智能连接规则",
+    description: "快速打开规则分组与白名单管理页面",
+  },
+  {
+    id: "open_connections",
+    label: "实时连接监控",
+    description: "快速查看当前活跃连接、流量走势与链路分布",
+    fullOnly: true,
+  },
+  {
+    id: "open_logs",
+    label: "运行日志",
+    description: "快速打开应用与内核实时日志中心",
+  },
+  {
+    id: "toggle_autostart",
+    label: "开机自启动开关",
+    description: "在快捷托盘内直接切换开机自启动状态",
+  },
+];

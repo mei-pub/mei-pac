@@ -13,14 +13,20 @@ import {
   Clock,
   Gauge,
   Globe,
+  Compass,
+  CopyPlus,
+  Layers,
 } from "lucide-react";
 import type {
+  AppGroup,
   AppSettings,
   ChannelExitIpInfo,
   ChannelRuntimeStatus,
   ChannelStrategy,
   ChannelsTab,
   ListenPolicy,
+  RuleAction,
+  RuleType,
   StrategyChannel,
   SubscriptionSummaryWithRaw,
   UnifiedNodeInfo,
@@ -41,6 +47,7 @@ interface StrategyChannelsPageProps {
   onChangeTab: (tab: ChannelsTab) => void;
   settings: AppSettings;
   channels: StrategyChannel[];
+  browserGroups: AppGroup[];
   channelStatuses: Record<string, ChannelRuntimeStatus>;
   subscriptions: SubscriptionSummaryWithRaw[];
   nodes: UnifiedNodeInfo[];
@@ -48,6 +55,8 @@ interface StrategyChannelsPageProps {
   checkingExitIps: boolean;
   onCheckExitIps: () => Promise<void>;
   onSaveChannels: (channels: StrategyChannel[]) => Promise<void>;
+  onSaveBrowserGroups: (groups: AppGroup[]) => Promise<void>;
+  onCloneMainToBrowser: () => Promise<void>;
   onSaveSettings: (settings: AppSettings) => Promise<void>;
   onEvaluateChannels: () => Promise<void>;
   onNotify: (tone: "success" | "error" | "info", msg: string) => void;
@@ -57,7 +66,7 @@ interface ChannelDraft {
   id: string;
   name: string;
   enabled: boolean;
-  kind: "main_port" | "standalone_port";
+  kind: "main_port" | "browser_port" | "standalone_port";
   standalonePort: string;
   standaloneListen: ListenPolicy;
   strategyType: "fastest" | "quota_first" | "fixed";
@@ -78,6 +87,7 @@ export function StrategyChannelsPage({
   onChangeTab,
   settings,
   channels,
+  browserGroups,
   channelStatuses,
   subscriptions,
   nodes,
@@ -85,6 +95,8 @@ export function StrategyChannelsPage({
   checkingExitIps,
   onCheckExitIps,
   onSaveChannels,
+  onSaveBrowserGroups,
+  onCloneMainToBrowser,
   onSaveSettings,
   onEvaluateChannels,
   onNotify,
@@ -94,6 +106,24 @@ export function StrategyChannelsPage({
     settings.main_proxy_listen_policy,
   );
   const [savingMain, setSavingMain] = useState(false);
+
+  const [browserPortInput, setBrowserPortInput] = useState(
+    String(settings.browser_proxy_port ?? 17895),
+  );
+  const [browserListenPolicy, setBrowserListenPolicy] = useState<ListenPolicy>(
+    settings.browser_proxy_listen_policy ?? { type: "loopback_only" },
+  );
+  const [savingBrowser, setSavingBrowser] = useState(false);
+  const [cloningBrowser, setCloningBrowser] = useState(false);
+
+  // Quick-add browser rule state
+  const [brRulePattern, setBrRulePattern] = useState("");
+  const [brRuleType, setBrRuleType] = useState<RuleType>("domain_suffix");
+  const [brRuleAction, setBrRuleAction] = useState<RuleAction>("proxy");
+  const [brRuleTargetId, setBrRuleTargetId] = useState("");
+  const [brRuleGroupId, setBrRuleGroupId] = useState(browserGroups[0]?.id ?? "browser_default");
+  const [savingBrRules, setSavingBrRules] = useState(false);
+
   const [evaluating, setEvaluating] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -102,9 +132,10 @@ export function StrategyChannelsPage({
   const [savingDraft, setSavingDraft] = useState(false);
 
   const mainChannels = channels.filter((c) => c.channel_kind.type === "main_port");
+  const browserChannels = channels.filter((c) => c.channel_kind.type === "browser_port");
   const standaloneChannels = channels.filter((c) => c.channel_kind.type === "standalone_port");
 
-  const openCreateModal = (kind: "main_port" | "standalone_port") => {
+  const openCreateModal = (kind: "main_port" | "browser_port" | "standalone_port") => {
     const firstNode = nodes[0];
     const usedPorts = new Set(
       standaloneChannels.map((c) =>
@@ -186,6 +217,96 @@ export function StrategyChannelsPage({
     }
   };
 
+  const handleSaveBrowserPort = async () => {
+    const portNum = Number(browserPortInput);
+    if (!Number.isInteger(portNum) || portNum < 1024 || portNum > 65535) {
+      onNotify("error", "浏览器专属端口需在 1024–65535 之间");
+      return;
+    }
+    if (portNum === settings.main_proxy_port) {
+      onNotify("error", "浏览器专属端口不能与主路由端口相同");
+      return;
+    }
+    setSavingBrowser(true);
+    try {
+      await onSaveSettings({
+        ...settings,
+        browser_proxy_port: portNum,
+        browser_proxy_listen_policy: browserListenPolicy,
+      });
+    } finally {
+      setSavingBrowser(false);
+    }
+  };
+
+  const handleCloneMainToBrowser = async () => {
+    setCloningBrowser(true);
+    try {
+      await onCloneMainToBrowser();
+    } finally {
+      setCloningBrowser(false);
+    }
+  };
+
+  const handleCopyBrowserAddress = () => {
+    const host = listenHostForCopy(settings.browser_proxy_listen_policy);
+    const addr = `${host}:${settings.browser_proxy_port}`;
+    navigator.clipboard?.writeText(addr).catch(() => {});
+    setCopiedId("__browser_port__");
+    onNotify("success", `已复制浏览器专属端口地址 ${addr}`);
+    setTimeout(() => setCopiedId(null), 1500);
+  };
+
+  const handleQuickAddBrowserRule = async () => {
+    const pat = brRulePattern.trim();
+    if (!pat) return;
+    setSavingBrRules(true);
+    try {
+      const targetGroupId =
+        browserGroups.some((g) => g.id === brRuleGroupId)
+          ? brRuleGroupId
+          : browserGroups[0]?.id ?? "browser_default";
+      const nextGroups = browserGroups.map((g) => {
+        if (g.id !== targetGroupId) return g;
+        return {
+          ...g,
+          rules: [
+            ...g.rules,
+            {
+              id: `br_rule_${Date.now()}`,
+              rule_type: brRuleType,
+              pattern: pat.replace(/^\*\./, ""),
+              action: brRuleAction,
+              enabled: true,
+              target_id: brRuleAction === "direct" ? null : brRuleTargetId || null,
+              source: "manual" as const,
+            },
+          ],
+        };
+      });
+      await onSaveBrowserGroups(nextGroups);
+      setBrRulePattern("");
+    } finally {
+      setSavingBrRules(false);
+    }
+  };
+
+  const handleToggleBrowserRule = async (groupId: string, ruleId: string, enabled: boolean) => {
+    const nextGroups = browserGroups.map((g) =>
+      g.id === groupId
+        ? { ...g, rules: g.rules.map((r) => (r.id === ruleId ? { ...r, enabled } : r)) }
+        : g,
+    );
+    await onSaveBrowserGroups(nextGroups);
+  };
+
+  const handleDeleteBrowserRule = async (groupId: string, ruleId: string) => {
+    const nextGroups = browserGroups.map((g) =>
+      g.id === groupId ? { ...g, rules: g.rules.filter((r) => r.id !== ruleId) } : g,
+    );
+    await onSaveBrowserGroups(nextGroups);
+  };
+
   const handleSaveDraft = async () => {
     if (!draft || !draft.name.trim()) return;
     const clampInterval = (raw: string) => {
@@ -249,7 +370,9 @@ export function StrategyChannelsPage({
               port: standalonePortNum,
               listen_policy: draft.standaloneListen,
             }
-          : { type: "main_port" },
+          : draft.kind === "browser_port"
+            ? { type: "browser_port" }
+            : { type: "main_port" },
       strategy,
       subscription_ids: draft.subscriptionIds,
       keyword_filter: draft.keywordFilter.trim() || null,
@@ -525,6 +648,20 @@ export function StrategyChannelsPage({
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === "browser"}
+            onClick={() => onChangeTab("browser")}
+            className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+              activeTab === "browser"
+                ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Compass className="h-3.5 w-3.5" strokeWidth={1.75} />
+            <span>浏览器专属端口 ({browserChannels.length})</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === "standalone"}
             onClick={() => onChangeTab("standalone")}
             className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
@@ -568,12 +705,24 @@ export function StrategyChannelsPage({
           <button
             type="button"
             onClick={() =>
-              openCreateModal(activeTab === "main" ? "main_port" : "standalone_port")
+              openCreateModal(
+                activeTab === "main"
+                  ? "main_port"
+                  : activeTab === "browser"
+                    ? "browser_port"
+                    : "standalone_port",
+              )
             }
             className="btn-primary flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
           >
             <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
-            <span>{activeTab === "main" ? "新建主端口通道" : "新建独立端口"}</span>
+            <span>
+              {activeTab === "main"
+                ? "新建主端口通道"
+                : activeTab === "browser"
+                  ? "新建浏览器策略"
+                  : "新建独立端口"}
+            </span>
           </button>
         </div>
       </div>
@@ -666,7 +815,231 @@ export function StrategyChannelsPage({
         </>
       )}
 
-      {/* Tab 2: Standalone Port Channels */}
+      {/* Tab 2: Browser Dedicated Port (Multi-Strategy + Isolated Browser Rules) */}
+      {activeTab === "browser" && (
+        <>
+          <div className="surface-card flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3">
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <div className="flex items-center gap-1.5">
+                <Compass className="h-4 w-4 text-[var(--primary)]" strokeWidth={1.75} />
+                <span className="font-semibold text-[var(--text-primary)]">浏览器专属多策略端口</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[var(--text-muted)]">端口</span>
+                <input
+                  type="number"
+                  value={browserPortInput}
+                  onChange={(e) => setBrowserPortInput(e.target.value)}
+                  className="app-input w-24 rounded-lg px-2.5 py-1.5 font-mono text-xs"
+                />
+              </div>
+              <ListenPolicyEditor
+                value={browserListenPolicy}
+                onChange={setBrowserListenPolicy}
+                compact
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCopyBrowserAddress}
+                className="btn-secondary flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+              >
+                {copiedId === "__browser_port__" ? (
+                  <Check className="h-3.5 w-3.5 text-[var(--success)]" strokeWidth={1.75} />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" strokeWidth={1.75} />
+                )}
+                <span>复制代理地址</span>
+              </button>
+              <button
+                type="button"
+                disabled={cloningBrowser || mainChannels.length === 0}
+                onClick={() => void handleCloneMainToBrowser()}
+                className="btn-secondary flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                title="将主路由端口的多组策略复制到浏览器专属端口"
+              >
+                <CopyPlus className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>{cloningBrowser ? "复制中..." : "从主端口复制策略"}</span>
+              </button>
+              <button
+                type="button"
+                disabled={savingBrowser}
+                onClick={() => void handleSaveBrowserPort()}
+                className="btn-primary flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+              >
+                <Save className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>{savingBrowser ? "应用中..." : "保存浏览器端口"}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs text-[var(--text-secondary)]">
+            浏览器插件仅读写此专属端口下的策略与规则分组，与系统主端口规则彻底隔离；未命中浏览器规则的流量默认直连（白名单优先）。
+          </div>
+
+          {browserChannels.length === 0 ? (
+            <div className="surface-card rounded-xl py-10 text-center text-xs text-[var(--text-muted)]">
+              暂无浏览器专属策略，可点击上方「从主端口复制策略」或右上角「新建浏览器策略」。
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+              {browserChannels.map(renderChannelCard)}
+            </div>
+          )}
+
+          {/* Isolated Browser Rule Groups Manager */}
+          <section className="surface-card rounded-xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Layers className="h-4 w-4 text-[var(--primary)]" strokeWidth={1.75} />
+                <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                  浏览器专属规则分组（与插件实时同步）
+                </h3>
+                <Badge tone="muted">
+                  {browserGroups.reduce((acc, g) => acc + g.rules.length, 0)} 条规则
+                </Badge>
+              </div>
+            </div>
+
+            {/* Quick-Add Browser Rule Bar */}
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/60 p-2.5 text-xs">
+              <select
+                value={brRuleType}
+                onChange={(e) => setBrRuleType(e.target.value as RuleType)}
+                className="app-input rounded-lg px-2 py-1.5 text-xs"
+              >
+                <option value="domain_suffix">域名通配符 (*.)</option>
+                <option value="domain_exact">域名精确</option>
+                <option value="ip_cidr">IP / CIDR</option>
+                <option value="url_pattern">URL 通配符</option>
+              </select>
+              <input
+                type="text"
+                value={brRulePattern}
+                onChange={(e) => setBrRulePattern(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleQuickAddBrowserRule();
+                }}
+                placeholder="例如：*.github.com"
+                className="app-input min-w-[180px] flex-1 rounded-lg px-2.5 py-1.5 font-mono text-xs"
+              />
+              <select
+                value={brRuleAction === "direct" ? "__direct__" : brRuleTargetId}
+                onChange={(e) => {
+                  if (e.target.value === "__direct__") {
+                    setBrRuleAction("direct");
+                    setBrRuleTargetId("");
+                  } else {
+                    setBrRuleAction("proxy");
+                    setBrRuleTargetId(e.target.value);
+                  }
+                }}
+                className="app-input rounded-lg px-2 py-1.5 text-xs"
+              >
+                <option value="">默认浏览器策略</option>
+                {browserChannels.map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    {ch.name}
+                  </option>
+                ))}
+                <option value="__direct__">直接连接 (DIRECT)</option>
+              </select>
+              <select
+                value={brRuleGroupId}
+                onChange={(e) => setBrRuleGroupId(e.target.value)}
+                className="app-input rounded-lg px-2 py-1.5 text-xs"
+              >
+                {browserGroups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={savingBrRules || !brRulePattern.trim()}
+                onClick={() => void handleQuickAddBrowserRule()}
+                className="btn-primary flex cursor-pointer items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
+              >
+                <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>添加规则</span>
+              </button>
+            </div>
+
+            {/* Browser Groups List */}
+            <div className="space-y-2.5">
+              {browserGroups.map((grp) => (
+                <div
+                  key={grp.id}
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3"
+                >
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-[var(--text-primary)]">
+                        {grp.name}
+                      </span>
+                      {grp.id === "browser_default" && <Badge tone="primary">内置默认分组</Badge>}
+                      <Badge tone="muted">{grp.rules.length} 条</Badge>
+                    </div>
+                  </div>
+                  {grp.rules.length === 0 ? (
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      暂无规则，可通过上方快速添加或在浏览器插件内添加。
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-[var(--border-subtle)]">
+                      {grp.rules.map((rule) => {
+                        const targetLabel =
+                          rule.action === "direct"
+                            ? "DIRECT"
+                            : browserChannels.find((c) => c.id === rule.target_id)?.name ??
+                              "默认浏览器策略";
+                        return (
+                          <div
+                            key={rule.id}
+                            className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-xs"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <Switch
+                                size="sm"
+                                checked={rule.enabled}
+                                onChange={(en) => void handleToggleBrowserRule(grp.id, rule.id, en)}
+                                ariaLabel={`启用规则 ${rule.pattern}`}
+                              />
+                              <Badge tone="muted">{rule.rule_type}</Badge>
+                              <span className="truncate font-mono text-[var(--text-primary)]">
+                                {rule.rule_type === "domain_suffix"
+                                  ? `*.${rule.pattern}`
+                                  : rule.pattern}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <Badge tone={rule.action === "direct" ? "muted" : "primary"}>
+                                {targetLabel}
+                              </Badge>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteBrowserRule(grp.id, rule.id)}
+                                className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                                title="删除规则"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        </>
+      )}
+
+      {/* Tab 3: Standalone Port Channels */}
       {activeTab === "standalone" && (
         <>
           <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--text-secondary)]">
@@ -693,7 +1066,9 @@ export function StrategyChannelsPage({
             ? "编辑策略通道"
             : draft?.kind === "standalone_port"
               ? "新建独立端口策略"
-              : "新建主端口策略通道"
+              : draft?.kind === "browser_port"
+                ? "新建浏览器专属策略"
+                : "新建主端口策略通道"
         }
         onClose={() => setModalOpen(false)}
         widthClass="max-w-xl"

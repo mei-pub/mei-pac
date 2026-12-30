@@ -1,9 +1,69 @@
 "use strict";
 
 const SESSION_STORAGE_KEY = "mei_tab_failures_v1";
+const PROXY_ENABLED_KEY = "mei_browser_proxy_enabled";
+const PROXY_PORT_KEY = "mei_browser_proxy_port";
+const DEFAULT_BROWSER_PROXY_PORT = 17895;
 const BADGE_BG_COLOR = "#E11D48";
 const BADGE_TEXT_COLOR = "#FFFFFF";
 const MAX_HOSTS_PER_TAB = 200;
+
+async function applyBrowserProxy(enabled, port) {
+  const safePort =
+    Number.isInteger(port) && port >= 1024 && port <= 65535
+      ? port
+      : DEFAULT_BROWSER_PROXY_PORT;
+  try {
+    if (enabled) {
+      await chrome.proxy.settings.set({
+        value: {
+          mode: "fixed_servers",
+          rules: {
+            singleProxy: {
+              scheme: "http",
+              host: "127.0.0.1",
+              port: safePort,
+            },
+            bypassList: ["localhost", "127.0.0.1", "::1", "<local>"],
+          },
+        },
+        scope: "regular",
+      });
+    } else {
+      await chrome.proxy.settings.set({
+        value: { mode: "direct" },
+        scope: "regular",
+      });
+    }
+    await chrome.storage.local.set({
+      [PROXY_ENABLED_KEY]: Boolean(enabled),
+      [PROXY_PORT_KEY]: safePort,
+    });
+    return { ok: true, enabled: Boolean(enabled), port: safePort };
+  } catch (err) {
+    return {
+      ok: false,
+      enabled: Boolean(enabled),
+      port: safePort,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+async function restoreProxyState() {
+  try {
+    const saved = await chrome.storage.local.get([
+      PROXY_ENABLED_KEY,
+      PROXY_PORT_KEY,
+    ]);
+    if (typeof saved[PROXY_ENABLED_KEY] === "boolean") {
+      const port = Number(saved[PROXY_PORT_KEY]) || DEFAULT_BROWSER_PROXY_PORT;
+      await applyBrowserProxy(saved[PROXY_ENABLED_KEY], port);
+    }
+  } catch {
+    // Ignore restore failure on cold start
+  }
+}
 
 const IGNORED_ERRORS = new Set([
   "net::ERR_ABORTED",
@@ -295,7 +355,41 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === "GET_PROXY_STATE") {
+    void (async () => {
+      try {
+        const saved = await chrome.storage.local.get([
+          PROXY_ENABLED_KEY,
+          PROXY_PORT_KEY,
+        ]);
+        const enabled = Boolean(saved[PROXY_ENABLED_KEY]);
+        const port = Number(saved[PROXY_PORT_KEY]) || DEFAULT_BROWSER_PROXY_PORT;
+        sendResponse({ ok: true, enabled, port });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          enabled: false,
+          port: DEFAULT_BROWSER_PROXY_PORT,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === "SET_PROXY_STATE") {
+    void (async () => {
+      const res = await applyBrowserProxy(
+        Boolean(message.enabled),
+        Number(message.port) || DEFAULT_BROWSER_PROXY_PORT
+      );
+      sendResponse(res);
+    })();
+    return true;
+  }
+
   return false;
 });
 
 void ensureHydrated();
+void restoreProxyState();

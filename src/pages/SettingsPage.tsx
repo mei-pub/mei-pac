@@ -24,21 +24,26 @@ import {
   Shield,
   Gauge,
   RotateCcw,
+  Sparkles,
+  ArrowUp,
+  ArrowDown,
 } from "lucide-react";
-import type {
-  AppCapabilities,
-  AppSettings,
-  AppStateSnapshot,
-  ListenPolicy,
-  MihomoRuntimeStatus,
-  NetworkTakeoverMode,
-  PacImportStrategy,
-  ThemeMode,
+import {
+  DEFAULT_TRAY_QUICK_ACTIONS,
+  TRAY_QUICK_ACTION_CATALOG,
+  type AppCapabilities,
+  type AppSettings,
+  type AppStateSnapshot,
+  type ListenPolicy,
+  type MihomoRuntimeStatus,
+  type NetworkTakeoverMode,
+  type PacImportStrategy,
+  type ThemeMode,
 } from "../types/ipc";
 import { Badge, ListenPolicyEditor, StatusDot, Switch } from "../components/UiPrimitives";
 import { PacImportModal } from "../components/PacImportModal";
 
-type SettingsTab = "general" | "network" | "kernel" | "debug" | "about";
+type SettingsTab = "general" | "shortcuts" | "network" | "kernel" | "debug" | "about";
 
 interface SettingsPageProps {
   hasEmbeddedCore: boolean;
@@ -186,6 +191,7 @@ export function SettingsPage({
 
   const tabs: { id: SettingsTab; label: string; icon: typeof Sliders }[] = [
     { id: "general", label: "常规与启动", icon: Sliders },
+    { id: "shortcuts", label: "快捷入口", icon: Sparkles },
     { id: "network", label: "监听与网络", icon: Network },
     ...(hasEmbeddedCore ? [{ id: "kernel" as const, label: "内核管理", icon: Cpu }] : []),
     { id: "debug", label: "日志与调试", icon: FileText },
@@ -325,6 +331,123 @@ export function SettingsPage({
       )}
 
       {/* Tab 2: Listen Policy & Network */}
+      {/* Tab: Tray Quick Actions Customization */}
+      {tab === "shortcuts" && (() => {
+        const currentActions =
+          draft.tray_quick_actions && draft.tray_quick_actions.length > 0
+            ? draft.tray_quick_actions
+            : [...DEFAULT_TRAY_QUICK_ACTIONS];
+        const availableCatalog = TRAY_QUICK_ACTION_CATALOG.filter(
+          (item) => hasEmbeddedCore || !item.fullOnly,
+        );
+
+        const updateQuickActions = (nextActions: string[]) => {
+          const next = { ...draft, tray_quick_actions: nextActions };
+          setDraft(next);
+          void commitSettings(next);
+        };
+
+        const toggleAction = (id: string, enabled: boolean) => {
+          if (enabled) {
+            if (!currentActions.includes(id)) {
+              updateQuickActions([...currentActions, id]);
+            }
+          } else {
+            updateQuickActions(currentActions.filter((item) => item !== id));
+          }
+        };
+
+        const moveAction = (id: string, delta: -1 | 1) => {
+          const idx = currentActions.indexOf(id);
+          if (idx < 0) return;
+          const nextIdx = idx + delta;
+          if (nextIdx < 0 || nextIdx >= currentActions.length) return;
+          const copy = [...currentActions];
+          [copy[idx], copy[nextIdx]] = [copy[nextIdx], copy[idx]];
+          updateQuickActions(copy);
+        };
+
+        return (
+          <div className="space-y-4">
+            <section className="surface-card rounded-xl p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
+                <div>
+                  <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                    自定义托盘快捷入口
+                  </h3>
+                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    勾选需要在菜单栏快捷面板中展示的高频操作与入口，面板高度会自动贴合内容，不再出现内部滚动条。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => updateQuickActions([...DEFAULT_TRAY_QUICK_ACTIONS])}
+                  className="btn-secondary flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  <span>恢复默认</span>
+                </button>
+              </div>
+
+              <div className="mt-3 divide-y divide-[var(--border-subtle)]">
+                {availableCatalog.map((item) => {
+                  const enabledIdx = currentActions.indexOf(item.id);
+                  const isEnabled = enabledIdx >= 0;
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-3 py-2.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-medium text-[var(--text-primary)]">
+                            {item.label}
+                          </span>
+                          {isEnabled && <Badge tone="primary">第 {enabledIdx + 1} 位</Badge>}
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                          {item.description}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {isEnabled && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={enabledIdx === 0}
+                              onClick={() => moveAction(item.id, -1)}
+                              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                              title="上移"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" strokeWidth={1.75} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={enabledIdx === currentActions.length - 1}
+                              onClick={() => moveAction(item.id, 1)}
+                              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                              title="下移"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" strokeWidth={1.75} />
+                            </button>
+                          </>
+                        )}
+                        <Switch
+                          size="sm"
+                          checked={isEnabled}
+                          onChange={(checked) => toggleAction(item.id, checked)}
+                          ariaLabel={`托盘快捷入口 ${item.label}`}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          </div>
+        );
+      })()}
+
       {tab === "network" && (
         <div className="space-y-4">
           {/* System Takeover Mode & Bypass */}
@@ -384,6 +507,32 @@ export function SettingsPage({
                   </button>
                 );
               })}
+            </div>
+
+            {/* Auto-adapt to network changes */}
+            <div className="flex items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3.5">
+              <div>
+                <div className="flex items-center gap-2">
+                  <p className="font-semibold text-[var(--text-primary)]">
+                    自动适应网络变化
+                  </p>
+                  <Badge tone={(draft.auto_adapt_network_change ?? true) ? "success" : "muted"}>
+                    {(draft.auto_adapt_network_change ?? true) ? "已开启" : "已关闭"}
+                  </Badge>
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                  当切换 Wi-Fi、插拔有线网卡、休眠唤醒或 VPN 变动时，自动检测并重新应用系统 PAC / 代理接管，防止网络请求中断。
+                </p>
+              </div>
+              <Switch
+                checked={draft.auto_adapt_network_change ?? true}
+                onChange={(auto_adapt_network_change) => {
+                  const next = { ...draft, auto_adapt_network_change };
+                  setDraft(next);
+                  commitSettings(next);
+                }}
+                ariaLabel="自动适应网络变化"
+              />
             </div>
 
             {/* Bypass list editor */}

@@ -382,7 +382,7 @@ pub async fn save_strategy_channels(
         .unwrap_or_else(|p| p.into_inner())
         .unwrap_or(DEFAULT_VALIDATION_CONTROLLER_PORT);
 
-    let extra_opts = mihomo_extra_options(&persisted.settings);
+    let extra_opts = mihomo_extra_options(&persisted);
     generate_mihomo_config_with_options(
         &pool,
         &channels,
@@ -406,6 +406,13 @@ pub async fn save_strategy_channels(
     state.reload_mihomo_if_running().await?;
 
     Ok(state.snapshot())
+}
+
+#[tauri::command]
+pub async fn clone_main_channels_to_browser(
+    state: State<'_, Arc<AppState>>,
+) -> Result<AppStateSnapshot, String> {
+    state.clone_main_channels_to_browser().await
 }
 
 #[tauri::command]

@@ -6,6 +6,7 @@ pub enum DiscoveryMode {
     #[default]
     Incremental,
     FullDirect,
+    Prune,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

@@ -1,8 +1,8 @@
-use crate::discovery::process::lookup_process_by_local_port;
+use crate::discovery::process::lookup_process_detail_by_local_port;
 use crate::discovery::{DiscoveryError, DiscoveryResult};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -14,12 +14,34 @@ const MAX_PORT_FALLBACK_ATTEMPTS: u16 = 20;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
+fn default_protocol() -> String {
+    "HTTPS".to_string()
+}
+
+fn default_source() -> String {
+    "observer".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapturedConn {
     pub host: String,
     pub port: u16,
     pub is_https: bool,
     pub process_name: Option<String>,
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub src_port: Option<u16>,
+    #[serde(default)]
+    pub parent_process: Option<String>,
+    #[serde(default = "default_protocol")]
+    pub protocol: String,
+    #[serde(default = "default_source")]
+    pub source: String,
+    #[serde(default)]
+    pub resolved_ip: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
     pub hit_count: u64,
     pub direct_failed: bool,
     pub first_seen_ms: u64,
@@ -35,19 +57,27 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn record_connection(
     store: &CapturedStore,
     host: &str,
     port: u16,
     is_https: bool,
-    process_name: Option<String>,
+    protocol: &str,
+    proc_detail: Option<(u32, String)>,
+    resolved_ip: Option<String>,
     direct_failed: bool,
+    note: Option<String>,
 ) {
     let norm_host = normalize_host(host);
     if norm_host.is_empty() {
         return;
     }
     let ts = now_ms();
+    let (pid, process_name) = match proc_detail {
+        Some((p, n)) => (Some(p), Some(n)),
+        None => (None, None),
+    };
     let mut guard = store
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -61,6 +91,13 @@ fn record_connection(
             entry.is_https |= is_https;
             if entry.process_name.is_none() && process_name.is_some() {
                 entry.process_name = process_name.clone();
+                entry.pid = pid;
+            }
+            if entry.resolved_ip.is_none() && resolved_ip.is_some() {
+                entry.resolved_ip = resolved_ip.clone();
+            }
+            if note.is_some() {
+                entry.note = note.clone();
             }
         })
         .or_insert_with(|| CapturedConn {
@@ -68,6 +105,13 @@ fn record_connection(
             port,
             is_https,
             process_name,
+            pid,
+            src_port: None,
+            parent_process: None,
+            protocol: protocol.to_string(),
+            source: "observer".to_string(),
+            resolved_ip,
+            note,
             hit_count: 1,
             direct_failed,
             first_seen_ms: ts,
@@ -75,7 +119,7 @@ fn record_connection(
         });
 }
 
-fn attach_process_name(store: &CapturedStore, host: &str, port: u16, process_name: String) {
+fn attach_process_detail(store: &CapturedStore, host: &str, port: u16, pid: u32, process_name: String) {
     let norm_host = normalize_host(host);
     let mut guard = store
         .lock()
@@ -83,6 +127,7 @@ fn attach_process_name(store: &CapturedStore, host: &str, port: u16, process_nam
     if let Some(entry) = guard.get_mut(&(norm_host, port)) {
         if entry.process_name.is_none() {
             entry.process_name = Some(process_name);
+            entry.pid = Some(pid);
         }
     }
 }
@@ -251,12 +296,153 @@ fn parse_proxy_request(head: &[u8]) -> Option<ParsedRequest> {
     })
 }
 
+async fn handle_socks5_client(
+    mut client: TcpStream,
+    proc_task: tokio::task::JoinHandle<Option<(u32, String)>>,
+    store: CapturedStore,
+    connect_timeout: Duration,
+) {
+    let mut greeting = [0u8; 2];
+    if tokio::time::timeout(HEADER_READ_TIMEOUT, client.read_exact(&mut greeting))
+        .await
+        .is_err()
+        || greeting[0] != 0x05
+    {
+        return;
+    }
+    let nmethods = greeting[1] as usize;
+    let mut methods = vec![0u8; nmethods];
+    if tokio::time::timeout(HEADER_READ_TIMEOUT, client.read_exact(&mut methods))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    // Reply: version 5, no auth (0x00)
+    if client.write_all(&[0x05, 0x00]).await.is_err() {
+        return;
+    }
+
+    // Read SOCKS5 request header: VER CMD RSV ATYP
+    let mut req_hdr = [0u8; 4];
+    if tokio::time::timeout(HEADER_READ_TIMEOUT, client.read_exact(&mut req_hdr))
+        .await
+        .is_err()
+        || req_hdr[0] != 0x05
+        || req_hdr[1] != 0x01
+    {
+        let _ = client
+            .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+            .await;
+        return;
+    }
+
+    let host = match req_hdr[3] {
+        0x01 => {
+            let mut ip = [0u8; 4];
+            if client.read_exact(&mut ip).await.is_err() {
+                return;
+            }
+            Ipv4Addr::from(ip).to_string()
+        }
+        0x03 => {
+            let mut len = [0u8; 1];
+            if client.read_exact(&mut len).await.is_err() {
+                return;
+            }
+            let mut dom = vec![0u8; len[0] as usize];
+            if client.read_exact(&mut dom).await.is_err() {
+                return;
+            }
+            normalize_host(&String::from_utf8_lossy(&dom))
+        }
+        0x04 => {
+            let mut ip = [0u8; 16];
+            if client.read_exact(&mut ip).await.is_err() {
+                return;
+            }
+            Ipv6Addr::from(ip).to_string()
+        }
+        _ => return,
+    };
+
+    let mut port_bytes = [0u8; 2];
+    if client.read_exact(&mut port_bytes).await.is_err() {
+        return;
+    }
+    let port = u16::from_be_bytes(port_bytes);
+    let is_https = port == 443;
+
+    let dial = format_dial_target(&host, port);
+    let connect_res = tokio::time::timeout(connect_timeout, TcpStream::connect(&dial)).await;
+    match connect_res {
+        Ok(Ok(mut upstream)) => {
+            let resolved_ip = upstream.peer_addr().ok().map(|a| a.ip().to_string());
+            record_connection(
+                &store,
+                &host,
+                port,
+                is_https,
+                "SOCKS5",
+                None,
+                resolved_ip,
+                false,
+                None,
+            );
+            spawn_attach_process(Arc::clone(&store), host.clone(), port, proc_task);
+
+            if client
+                .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+        }
+        _ => {
+            let proc_detail = await_process_detail(proc_task).await;
+            record_connection(
+                &store,
+                &host,
+                port,
+                is_https,
+                "SOCKS5",
+                proc_detail,
+                None,
+                true,
+                Some("SOCKS5 直连失败".to_string()),
+            );
+            let _ = client
+                .write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await;
+        }
+    }
+}
+
 async fn handle_client(
     mut client: TcpStream,
     peer_addr: SocketAddr,
     store: CapturedStore,
     connect_timeout: Duration,
 ) {
+    let client_port = peer_addr.port();
+    // Kick off client process attribution immediately while the client TCP socket
+    // is guaranteed ESTABLISHED (before upstream dial can fail and close the connection).
+    let proc_task =
+        tokio::task::spawn_blocking(move || lookup_process_detail_by_local_port(client_port));
+
+    // Peek first byte to detect SOCKS5 (0x05) vs HTTP proxy
+    let mut peek_buf = [0u8; 1];
+    match tokio::time::timeout(HEADER_READ_TIMEOUT, client.peek(&mut peek_buf)).await {
+        Ok(Ok(1)) if peek_buf[0] == 0x05 => {
+            handle_socks5_client(client, proc_task, store, connect_timeout).await;
+            return;
+        }
+        Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return,
+        _ => {}
+    }
+
     let Some((head, trailing)) = read_http_head(&mut client).await else {
         return;
     };
@@ -268,18 +454,24 @@ async fn handle_client(
         return;
     };
 
-    let client_port = peer_addr.port();
-    // Kick off client process attribution immediately while the client TCP socket
-    // is guaranteed ESTABLISHED (before upstream dial can fail and close the connection).
-    let proc_task = tokio::task::spawn_blocking(move || lookup_process_by_local_port(client_port));
-
     match parsed {
         ParsedRequest::Connect { host, port } => {
             let dial = format_dial_target(&host, port);
             let connect_res = tokio::time::timeout(connect_timeout, TcpStream::connect(&dial)).await;
             match connect_res {
                 Ok(Ok(mut upstream)) => {
-                    record_connection(&store, &host, port, true, None, false);
+                    let resolved_ip = upstream.peer_addr().ok().map(|a| a.ip().to_string());
+                    record_connection(
+                        &store,
+                        &host,
+                        port,
+                        true,
+                        "HTTPS",
+                        None,
+                        resolved_ip,
+                        false,
+                        None,
+                    );
                     spawn_attach_process(Arc::clone(&store), host.clone(), port, proc_task);
 
                     if client
@@ -296,8 +488,18 @@ async fn handle_client(
                     let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
                 }
                 _ => {
-                    let proc_name = await_process_name(proc_task).await;
-                    record_connection(&store, &host, port, true, proc_name, true);
+                    let proc_detail = await_process_detail(proc_task).await;
+                    record_connection(
+                        &store,
+                        &host,
+                        port,
+                        true,
+                        "HTTPS",
+                        proc_detail,
+                        None,
+                        true,
+                        Some("HTTPS 隧道直连失败".to_string()),
+                    );
                     let _ = client
                         .write_all(
                             b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -315,7 +517,18 @@ async fn handle_client(
             let connect_res = tokio::time::timeout(connect_timeout, TcpStream::connect(&dial)).await;
             match connect_res {
                 Ok(Ok(mut upstream)) => {
-                    record_connection(&store, &host, port, false, None, false);
+                    let resolved_ip = upstream.peer_addr().ok().map(|a| a.ip().to_string());
+                    record_connection(
+                        &store,
+                        &host,
+                        port,
+                        false,
+                        "HTTP",
+                        None,
+                        resolved_ip,
+                        false,
+                        None,
+                    );
                     spawn_attach_process(Arc::clone(&store), host.clone(), port, proc_task);
 
                     if upstream.write_all(&rewritten_head).await.is_err() {
@@ -327,8 +540,18 @@ async fn handle_client(
                     let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
                 }
                 _ => {
-                    let proc_name = await_process_name(proc_task).await;
-                    record_connection(&store, &host, port, false, proc_name, true);
+                    let proc_detail = await_process_detail(proc_task).await;
+                    record_connection(
+                        &store,
+                        &host,
+                        port,
+                        false,
+                        "HTTP",
+                        proc_detail,
+                        None,
+                        true,
+                        Some("HTTP 直连失败".to_string()),
+                    );
                     let _ = client
                         .write_all(
                             b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -340,11 +563,11 @@ async fn handle_client(
     }
 }
 
-async fn await_process_name(
-    proc_task: tokio::task::JoinHandle<Option<String>>,
-) -> Option<String> {
-    match tokio::time::timeout(Duration::from_millis(200), proc_task).await {
-        Ok(Ok(name)) => name,
+async fn await_process_detail(
+    proc_task: tokio::task::JoinHandle<Option<(u32, String)>>,
+) -> Option<(u32, String)> {
+    match tokio::time::timeout(Duration::from_millis(900), proc_task).await {
+        Ok(Ok(detail)) => detail,
         _ => None,
     }
 }
@@ -353,11 +576,11 @@ fn spawn_attach_process(
     store: CapturedStore,
     host: String,
     port: u16,
-    proc_task: tokio::task::JoinHandle<Option<String>>,
+    proc_task: tokio::task::JoinHandle<Option<(u32, String)>>,
 ) {
     tokio::spawn(async move {
-        if let Some(proc_name) = await_process_name(proc_task).await {
-            attach_process_name(&store, &host, port, proc_name);
+        if let Some((pid, proc_name)) = await_process_detail(proc_task).await {
+            attach_process_detail(&store, &host, port, pid, proc_name);
         }
     });
 }
@@ -407,6 +630,10 @@ impl ObserverHandle {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.values().cloned().collect()
+    }
+
+    pub(crate) fn store_clone(&self) -> CapturedStore {
+        Arc::clone(&self.store)
     }
 
     pub(crate) fn shutdown_sender(&self) -> watch::Sender<bool> {
@@ -624,6 +851,50 @@ mod tests {
             .find(|c| c.host == "127.0.0.1" && c.port == http_port)
             .expect("observer should capture plain HTTP target");
         assert!(!entry.is_https);
+        assert!(!entry.direct_failed);
+    }
+
+    #[tokio::test]
+    async fn test_observer_captures_socks5_domain_connect() {
+        let echo_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let echo_port = echo_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = echo_listener.accept().await {
+                let mut buf = [0u8; 64];
+                if let Ok(n) = sock.read(&mut buf).await {
+                    let _ = sock.write_all(&buf[..n]).await;
+                }
+            }
+        });
+
+        let observer = ObserverServer::start(0, Duration::from_secs(2))
+            .await
+            .expect("observer should start");
+        let mut client = TcpStream::connect(("127.0.0.1", observer.port()))
+            .await
+            .unwrap();
+
+        // SOCKS5 greeting: ver=5, nmethods=1, method=0(no auth)
+        client.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+        let mut greet_resp = [0u8; 2];
+        client.read_exact(&mut greet_resp).await.unwrap();
+        assert_eq!(greet_resp, [0x05, 0x00]);
+
+        // SOCKS5 CONNECT to IPv4 127.0.0.1:echo_port
+        let mut req = vec![0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1];
+        req.extend_from_slice(&echo_port.to_be_bytes());
+        client.write_all(&req).await.unwrap();
+        let mut conn_resp = [0u8; 10];
+        client.read_exact(&mut conn_resp).await.unwrap();
+        assert_eq!(conn_resp[1], 0x00);
+
+        drop(client);
+        let captured = observer.stop();
+        let entry = captured
+            .iter()
+            .find(|c| c.host == "127.0.0.1" && c.port == echo_port)
+            .expect("observer should capture SOCKS5 target");
+        assert_eq!(entry.protocol, "SOCKS5");
         assert!(!entry.direct_failed);
     }
 }

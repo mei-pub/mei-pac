@@ -1,14 +1,21 @@
 use crate::discovery::{
-    DiscoverySessionHandle, ProbeSuggestion, WildcardSuggestion,
+    DiscoverySessionHandle, DiscoverySourceCounts, DiscoveryTelemetrySnapshot, ProbeSuggestion,
+    WildcardSuggestion,
 };
+#[cfg(feature = "core-mihomo")]
+use crate::discovery::{CapturedConn, ExtraConnPoller};
 use crate::logs::AppLogBuffer;
 use crate::model::{
-    AppGroup, AppSettings, DiscoveryMode, ExternalPortConfig, NetworkTakeoverMode, PersistedState,
-    PresetGroup, ProxyMode, ProxyProtocol, RuleAction, RuleItem, RuleSource, RuleType,
+    ensure_browser_default_group, AppGroup, AppSettings, ChannelKind, ChannelStrategy,
+    DiscoveryMode, ExternalPortConfig, NetworkTakeoverMode, PersistedState, PresetGroup, ProxyMode,
+    ProxyProtocol, RuleAction, RuleItem, RuleSource, RuleType, BROWSER_DEFAULT_GROUP_ID,
+    BROWSER_DEFAULT_GROUP_NAME,
 };
 use crate::pac::{
-    parse_pac_rules, BridgeBatchAddRequest, BridgeBatchAddResponse, BridgeFuture,
-    BridgeGroupSummary, BridgeHealthResponse, DiagnosticState, ExtensionBridgeHandler,
+    parse_pac_rules, BridgeBatchAddRequest, BridgeBatchAddResponse, BridgeBrowserAddRulesRequest,
+    BridgeBrowserChannel, BridgeBrowserMutationResponse, BridgeBrowserStateResponse,
+    BridgeBrowserUpdateRuleRequest, BridgeFuture, BridgeGroupSummary, BridgeHealthResponse,
+    BridgeMatchGroupRequest, BridgeMatchGroupResponse, DiagnosticState, ExtensionBridgeHandler,
     PacCompileInput, PacImportStrategy, PacServer, PacServerHandle, ProxyTarget, SharedPacState,
 };
 use crate::storage::{
@@ -32,8 +39,6 @@ use crate::core_mihomo::{
     MihomoExtraOptions, SchedulerConfig, StrategyScheduler, SubscriptionRecord,
     SubscriptionUserinfo, UnifiedNodePool,
 };
-#[cfg(feature = "core-mihomo")]
-use crate::model::ChannelKind;
 #[cfg(feature = "core-mihomo")]
 use std::collections::{HashMap, VecDeque};
 #[cfg(feature = "core-mihomo")]
@@ -101,6 +106,9 @@ impl ExtensionBridgeHandler for AppStateBridge {
                 proxy_mode: "direct".to_string(),
                 pac_port: 0,
                 pac_revision: 0,
+                browser_proxy_port: 17895,
+                browser_channels_count: 0,
+                has_embedded_core: cfg!(feature = "core-mihomo"),
             };
         };
         let persisted = state.persisted_clone();
@@ -110,6 +118,16 @@ impl ExtensionBridgeHandler for AppStateBridge {
             ProxyMode::Global => "global",
             ProxyMode::Direct => "direct",
         };
+        let browser_proxy_port = if cfg!(feature = "core-mihomo") {
+            persisted.settings.browser_proxy_port
+        } else {
+            resolve_default_target(&persisted).port
+        };
+        let browser_channels_count = persisted
+            .strategy_channels
+            .iter()
+            .filter(|c| c.enabled && matches!(c.channel_kind, ChannelKind::BrowserPort))
+            .count();
         BridgeHealthResponse {
             status: "ok".to_string(),
             app: if cfg!(feature = "core-mihomo") {
@@ -121,6 +139,9 @@ impl ExtensionBridgeHandler for AppStateBridge {
             proxy_mode: proxy_mode.to_string(),
             pac_port,
             pac_revision: state.pac_state.revision(),
+            browser_proxy_port,
+            browser_channels_count,
+            has_embedded_core: cfg!(feature = "core-mihomo"),
         }
     }
 
@@ -153,6 +174,75 @@ impl ExtensionBridgeHandler for AppStateBridge {
                 return Err("Application state is no longer available".to_string());
             };
             state.batch_add_rules_from_bridge(req).await
+        })
+    }
+
+    fn browser_state(&self) -> BridgeBrowserStateResponse {
+        let Some(state) = self.0.upgrade() else {
+            return BridgeBrowserStateResponse {
+                browser_proxy_port: 17895,
+                has_embedded_core: cfg!(feature = "core-mihomo"),
+                default_group_id: BROWSER_DEFAULT_GROUP_ID.to_string(),
+                channels: Vec::new(),
+                groups: Vec::new(),
+            };
+        };
+        state.browser_bridge_state()
+    }
+
+    fn match_browser_group(&self, req: BridgeMatchGroupRequest) -> BridgeMatchGroupResponse {
+        let Some(state) = self.0.upgrade() else {
+            return BridgeMatchGroupResponse {
+                group_id: BROWSER_DEFAULT_GROUP_ID.to_string(),
+                group_name: BROWSER_DEFAULT_GROUP_NAME.to_string(),
+                matched_by: "default".to_string(),
+                reason: "应用未就绪，回退默认分组".to_string(),
+            };
+        };
+        state.match_browser_group_for_hosts(req)
+    }
+
+    fn browser_add_rules(
+        &self,
+        req: BridgeBrowserAddRulesRequest,
+    ) -> BridgeFuture<Result<BridgeBrowserMutationResponse, String>> {
+        let weak = self.0.clone();
+        Box::pin(async move {
+            let Some(state) = weak.upgrade() else {
+                return Err("Application state is no longer available".to_string());
+            };
+            state.browser_add_rules_from_bridge(req).await
+        })
+    }
+
+    fn browser_update_rule(
+        &self,
+        group_id: String,
+        rule_id: String,
+        req: BridgeBrowserUpdateRuleRequest,
+    ) -> BridgeFuture<Result<BridgeBrowserMutationResponse, String>> {
+        let weak = self.0.clone();
+        Box::pin(async move {
+            let Some(state) = weak.upgrade() else {
+                return Err("Application state is no longer available".to_string());
+            };
+            state
+                .browser_update_rule_from_bridge(group_id, rule_id, req)
+                .await
+        })
+    }
+
+    fn browser_delete_rule(
+        &self,
+        group_id: String,
+        rule_id: String,
+    ) -> BridgeFuture<Result<BridgeBrowserMutationResponse, String>> {
+        let weak = self.0.clone();
+        Box::pin(async move {
+            let Some(state) = weak.upgrade() else {
+                return Err("Application state is no longer available".to_string());
+            };
+            state.browser_delete_rule_from_bridge(group_id, rule_id).await
         })
     }
 }
@@ -207,12 +297,15 @@ pub struct UnifiedNodeInfo {
 }
 
 #[cfg(feature = "core-mihomo")]
-pub fn mihomo_extra_options(settings: &AppSettings) -> MihomoExtraOptions {
+pub fn mihomo_extra_options(state: &PersistedState) -> MihomoExtraOptions {
     MihomoExtraOptions {
-        tun_enabled: settings.tun_enabled,
-        tun_stack: settings.tun_stack.clone(),
-        tun_dns_hijack: settings.tun_dns_hijack,
-        ipv6_enabled: settings.ipv6_enabled,
+        tun_enabled: state.settings.tun_enabled,
+        tun_stack: state.settings.tun_stack.clone(),
+        tun_dns_hijack: state.settings.tun_dns_hijack,
+        ipv6_enabled: state.settings.ipv6_enabled,
+        browser_port: Some(state.settings.browser_proxy_port),
+        browser_listen: state.settings.browser_proxy_listen_policy.clone(),
+        browser_groups: state.browser_groups.clone(),
     }
 }
 
@@ -417,6 +510,7 @@ pub struct AppState {
     pub pac_server: StdMutex<Option<PacServerHandle>>,
     pub sysproxy: StdMutex<SysProxyManager<PlatformSysProxyDriver>>,
     pub discovery: StdMutex<Option<DiscoverySessionHandle>>,
+    pub last_discovery_telemetry: StdMutex<Option<DiscoveryTelemetrySnapshot>>,
     #[cfg(feature = "core-mihomo")]
     pub mihomo: MihomoRuntimeState,
 }
@@ -473,7 +567,8 @@ impl AppState {
 
         let logs = Arc::new(AppLogBuffer::default());
         let storage = Storage::new(&data_dir);
-        let persisted = Storage::load(&data_dir).unwrap_or_default();
+        let mut persisted = Storage::load(&data_dir).unwrap_or_default();
+        crate::model::ensure_browser_default_group(&mut persisted.browser_groups);
         let presets = load_bundled_presets().map(|b| b.groups).unwrap_or_default();
 
         let mut sysproxy_mgr = SysProxyManager::new_platform(data_dir.clone());
@@ -511,6 +606,7 @@ impl AppState {
             pac_server: StdMutex::new(Some(pac_handle)),
             sysproxy: StdMutex::new(sysproxy_mgr),
             discovery: StdMutex::new(None),
+            last_discovery_telemetry: StdMutex::new(None),
             #[cfg(feature = "core-mihomo")]
             mihomo,
         });
@@ -588,16 +684,140 @@ impl AppState {
     }
 
     pub fn reconcile_pac_and_sysproxy(&self) {
+        let diag = self.current_diagnostic();
         let input = self.current_pac_compile_input();
         let rev = self.pac_state.update(input);
         let (pac_url, _) = self.pac_url_and_port();
         self.logs
             .info("pac", format!("PAC 脚本已热更新至 rev #{rev}"));
-        let takeover_mode = self.persisted_clone().settings.network_takeover_mode;
+        let persisted = self.persisted_clone();
+        let takeover_mode = persisted.settings.network_takeover_mode;
+        let mut sp = self.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
         if takeover_mode == NetworkTakeoverMode::Pac {
-            let mut sp = self.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
             let _ = sp.refresh_pac_url(&pac_url);
+        } else if takeover_mode == NetworkTakeoverMode::SystemProxy
+            && matches!(sp.status(), SysProxyStatus::Active { .. })
+        {
+            // In SystemProxy mode, route system HTTP/HTTPS proxy to observer during active discovery,
+            // and restore to main_proxy_port as soon as discovery finishes or times out.
+            let target_port = diag
+                .map(|d| d.observer_port)
+                .unwrap_or(persisted.settings.main_proxy_port);
+            let bypass = persisted.settings.system_proxy_bypass;
+            let _ = sp.enable_manual_proxy("127.0.0.1", target_port, &bypass);
         }
+    }
+
+    pub fn discovery_telemetry(&self) -> DiscoveryTelemetrySnapshot {
+        let guard = self.discovery.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(handle) = guard.as_ref() {
+            handle.telemetry_snapshot()
+        } else {
+            drop(guard);
+            if let Some(last) = self
+                .last_discovery_telemetry
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+            {
+                return last;
+            }
+            let timeout_secs = self.persisted_clone().settings.discovery_timeout_secs;
+            DiscoveryTelemetrySnapshot {
+                active: false,
+                mode: DiscoveryMode::Incremental,
+                target_app: None,
+                observer_port: None,
+                remaining_secs: 0,
+                timeout_secs,
+                source_counts: DiscoverySourceCounts::default(),
+                events: Vec::new(),
+            }
+        }
+    }
+
+    #[cfg(feature = "core-mihomo")]
+    pub fn build_mihomo_discovery_poller(self: &Arc<Self>) -> ExtraConnPoller {
+        let weak = Arc::downgrade(self);
+        Arc::new(move || {
+            let weak = weak.clone();
+            Box::pin(async move {
+                let Some(state) = weak.upgrade() else {
+                    return Vec::new();
+                };
+                let ctrl = state
+                    .mihomo
+                    .controller
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                let Some(ctrl) = ctrl else {
+                    return Vec::new();
+                };
+                let Ok(snap) = ctrl.get_connections().await else {
+                    return Vec::new();
+                };
+                let ts = now_ms();
+                snap.connections
+                    .into_iter()
+                    .filter_map(|c| {
+                        let host = c.host.trim().to_ascii_lowercase();
+                        if host.is_empty() || host == "127.0.0.1" || host == "localhost" {
+                            return None;
+                        }
+                        let port = c.dst_port.parse::<u16>().unwrap_or(443);
+                        let proto = if port == 443 {
+                            "HTTPS".to_string()
+                        } else if c.network.eq_ignore_ascii_case("udp") {
+                            "UDP".to_string()
+                        } else {
+                            "TCP".to_string()
+                        };
+                        let proc_name = if c.process.trim().is_empty() {
+                            None
+                        } else {
+                            let p = c.process.trim();
+                            let lower = p.to_ascii_lowercase();
+                            // Filter out MeiRoute / Mei PAC / Mihomo internal self-traffic
+                            if lower.contains("mihomo")
+                                || lower.contains("mei-pac")
+                                || lower.contains("meiroute")
+                            {
+                                return None;
+                            }
+                            Some(p.to_string())
+                        };
+                        let resolved_ip = if c.dst_ip.trim().is_empty() {
+                            None
+                        } else {
+                            Some(c.dst_ip.trim().to_string())
+                        };
+                        let chain_note = if c.chains.is_empty() {
+                            None
+                        } else {
+                            Some(format!("Mihomo 链路: {}", c.chains.join(" → ")))
+                        };
+                        Some(CapturedConn {
+                            host,
+                            port,
+                            is_https: port == 443,
+                            process_name: proc_name,
+                            pid: None,
+                            src_port: (c.src_port > 0).then_some(c.src_port),
+                            parent_process: None,
+                            protocol: proto,
+                            source: "mihomo".to_string(),
+                            resolved_ip,
+                            note: chain_note,
+                            hit_count: 1,
+                            direct_failed: false,
+                            first_seen_ms: ts,
+                            last_seen_ms: ts,
+                        })
+                    })
+                    .collect()
+            })
+        })
     }
 
     pub fn discovery_status(&self) -> DiscoveryStatus {
@@ -1450,6 +1670,509 @@ impl AppState {
         })
     }
 
+    pub fn browser_bridge_state(&self) -> BridgeBrowserStateResponse {
+        let mut persisted = self.persisted_clone();
+        ensure_browser_default_group(&mut persisted.browser_groups);
+        let browser_proxy_port = if cfg!(feature = "core-mihomo") {
+            persisted.settings.browser_proxy_port
+        } else {
+            resolve_default_target(&persisted).port
+        };
+        let channels = persisted
+            .strategy_channels
+            .iter()
+            .filter(|c| matches!(c.channel_kind, ChannelKind::BrowserPort))
+            .map(|c| {
+                let strategy_type = match c.strategy {
+                    ChannelStrategy::Fastest { .. } => "fastest",
+                    ChannelStrategy::QuotaFirst { .. } => "quota_first",
+                    ChannelStrategy::Fixed { .. } => "fixed",
+                };
+                BridgeBrowserChannel {
+                    id: c.id.clone(),
+                    name: c.name.clone(),
+                    enabled: c.enabled,
+                    strategy_type: strategy_type.to_string(),
+                }
+            })
+            .collect();
+
+        BridgeBrowserStateResponse {
+            browser_proxy_port,
+            has_embedded_core: cfg!(feature = "core-mihomo"),
+            default_group_id: BROWSER_DEFAULT_GROUP_ID.to_string(),
+            channels,
+            groups: persisted.browser_groups,
+        }
+    }
+
+    pub fn match_browser_group_for_hosts(
+        &self,
+        req: BridgeMatchGroupRequest,
+    ) -> BridgeMatchGroupResponse {
+        let mut persisted = self.persisted_clone();
+        ensure_browser_default_group(&mut persisted.browser_groups);
+
+        let mut hosts: Vec<String> = Vec::new();
+        if let Some(h) = req.host {
+            let clean = normalize_browser_host(&h);
+            if !clean.is_empty() {
+                hosts.push(clean);
+            }
+        }
+        for h in req.hosts {
+            let clean = normalize_browser_host(&h);
+            if !clean.is_empty() && !hosts.contains(&clean) {
+                hosts.push(clean);
+            }
+        }
+
+        // 1. Match existing non-default browser groups by exact/suffix/apex domain
+        if !hosts.is_empty() {
+            let host_apexes: Vec<String> = hosts
+                .iter()
+                .map(|h| extract_apex_domain(h))
+                .filter(|a| !a.is_empty())
+                .collect();
+
+            for group in persisted
+                .browser_groups
+                .iter()
+                .filter(|g| g.id != BROWSER_DEFAULT_GROUP_ID)
+            {
+                for rule in &group.rules {
+                    let pat = normalize_browser_host(&rule.pattern);
+                    if pat.is_empty() {
+                        continue;
+                    }
+                    let pat_apex = extract_apex_domain(&pat);
+                    let hit = hosts.iter().any(|h| {
+                        h == &pat || h.ends_with(&format!(".{pat}")) || pat.ends_with(&format!(".{h}"))
+                    }) || (!pat_apex.is_empty() && host_apexes.iter().any(|a| a == &pat_apex));
+                    if hit {
+                        return BridgeMatchGroupResponse {
+                            group_id: group.id.clone(),
+                            group_name: group.name.clone(),
+                            matched_by: "existing_group".to_string(),
+                            reason: format!("根据已有规则 {} 自动匹配到「{}」", rule.pattern, group.name),
+                        };
+                    }
+                }
+            }
+
+            // 2. Consult bundled presets to find a semantic category/name, then match a browser group with the same name/category
+            for preset in &self.presets {
+                let preset_hit = preset.rules.iter().any(|rule| {
+                    let pat = normalize_browser_host(&rule.pattern);
+                    if pat.is_empty() {
+                        return false;
+                    }
+                    let pat_apex = extract_apex_domain(&pat);
+                    hosts.iter().any(|h| h == &pat || h.ends_with(&format!(".{pat}")))
+                        || (!pat_apex.is_empty() && host_apexes.iter().any(|a| a == &pat_apex))
+                });
+                if preset_hit {
+                    let preset_name_lower = preset.name.to_ascii_lowercase();
+                    let preset_cat_lower = preset.category.to_ascii_lowercase();
+                    if let Some(matched_bg) = persisted.browser_groups.iter().find(|g| {
+                        g.id != BROWSER_DEFAULT_GROUP_ID
+                            && (g.name.to_ascii_lowercase() == preset_name_lower
+                                || g.name.to_ascii_lowercase().contains(&preset_name_lower)
+                                || (!preset_cat_lower.is_empty()
+                                    && g.category.to_ascii_lowercase() == preset_cat_lower))
+                    }) {
+                        return BridgeMatchGroupResponse {
+                            group_id: matched_bg.id.clone(),
+                            group_name: matched_bg.name.clone(),
+                            matched_by: "preset_match".to_string(),
+                            reason: format!(
+                                "结合预设「{}」自动匹配到分组「{}」",
+                                preset.name, matched_bg.name
+                            ),
+                        };
+                    }
+                }
+            }
+        }
+
+        // 3. Fallback to built-in default group
+        let default_group = persisted
+            .browser_groups
+            .iter()
+            .find(|g| g.id == BROWSER_DEFAULT_GROUP_ID);
+        BridgeMatchGroupResponse {
+            group_id: BROWSER_DEFAULT_GROUP_ID.to_string(),
+            group_name: default_group
+                .map(|g| g.name.clone())
+                .unwrap_or_else(|| BROWSER_DEFAULT_GROUP_NAME.to_string()),
+            matched_by: "default".to_string(),
+            reason: "未匹配到特定分组，已自动选择内置「浏览器默认」分组".to_string(),
+        }
+    }
+
+    pub async fn browser_add_rules_from_bridge(
+        self: &Arc<Self>,
+        req: BridgeBrowserAddRulesRequest,
+    ) -> Result<BridgeBrowserMutationResponse, String> {
+        if req.rules.is_empty() {
+            return Err("规则列表不能为空".to_string());
+        }
+
+        let (added, skipped_duplicates, group_id, group_name, last_rule_id) = {
+            let mut st = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+            ensure_browser_default_group(&mut st.browser_groups);
+
+            let valid_browser_targets: HashSet<String> = st
+                .strategy_channels
+                .iter()
+                .filter(|c| matches!(c.channel_kind, ChannelKind::BrowserPort))
+                .map(|c| c.id.clone())
+                .collect();
+
+            let sanitize_target = |tid: Option<String>| -> Option<String> {
+                tid.map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty() && valid_browser_targets.contains(s))
+            };
+
+            let req_default_target = sanitize_target(req.target_id.clone());
+
+            let target_idx = if let Some(new_name) = req
+                .new_group_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if let Some(pos) = st
+                    .browser_groups
+                    .iter()
+                    .position(|g| g.name.eq_ignore_ascii_case(new_name))
+                {
+                    pos
+                } else {
+                    let new_id = unique_id("br_grp");
+                    st.browser_groups.push(AppGroup {
+                        id: new_id,
+                        name: new_name.to_string(),
+                        category: "browser".to_string(),
+                        icon: None,
+                        enabled: true,
+                        is_preset: false,
+                        target_id: req_default_target.clone(),
+                        rules: Vec::new(),
+                    });
+                    st.browser_groups.len() - 1
+                }
+            } else if let Some(gid) = req
+                .group_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                st.browser_groups
+                    .iter()
+                    .position(|g| g.id == gid)
+                    .unwrap_or(0)
+            } else {
+                st.browser_groups
+                    .iter()
+                    .position(|g| g.id == BROWSER_DEFAULT_GROUP_ID)
+                    .unwrap_or(0)
+            };
+
+            let group = &mut st.browser_groups[target_idx];
+            let mut added = 0usize;
+            let mut skipped = 0usize;
+            let mut last_rule_id: Option<String> = None;
+
+            for input in req.rules {
+                let rule_type = input.rule_type.unwrap_or(RuleType::DomainSuffix);
+                let pattern = normalize_browser_rule_pattern(&input.pattern, rule_type);
+                if pattern.is_empty() {
+                    continue;
+                }
+                let action = input.action.unwrap_or(RuleAction::Proxy);
+                let target_id = if action == RuleAction::Direct {
+                    None
+                } else {
+                    sanitize_target(input.target_id).or_else(|| req_default_target.clone())
+                };
+
+                let dup = group.rules.iter().any(|r| {
+                    r.rule_type == rule_type
+                        && r.pattern.eq_ignore_ascii_case(&pattern)
+                        && r.action == action
+                        && r.target_id == target_id
+                });
+                if dup {
+                    skipped += 1;
+                    continue;
+                }
+
+                let rid = unique_id("br_rule");
+                group.rules.push(RuleItem {
+                    id: rid.clone(),
+                    rule_type,
+                    pattern,
+                    action,
+                    enabled: true,
+                    target_id,
+                    source: RuleSource::Manual,
+                    note: input.note,
+                });
+                last_rule_id = Some(rid);
+                added += 1;
+            }
+
+            let gid = group.id.clone();
+            let gname = group.name.clone();
+            self.storage.save(&st).map_err(|e| e.to_string())?;
+            (added, skipped, gid, gname, last_rule_id)
+        };
+
+        self.logs.info(
+            "browser",
+            format!("浏览器通道写入 {added} 条规则（跳过重复 {skipped_duplicates} 条，分组：{group_name}）"),
+        );
+
+        #[cfg(feature = "core-mihomo")]
+        {
+            let _ = self.reload_mihomo_if_running().await;
+        }
+
+        Ok(BridgeBrowserMutationResponse {
+            ok: true,
+            added,
+            skipped_duplicates,
+            group_id,
+            group_name,
+            rule_id: last_rule_id,
+        })
+    }
+
+    pub async fn browser_update_rule_from_bridge(
+        self: &Arc<Self>,
+        group_id: String,
+        rule_id: String,
+        req: BridgeBrowserUpdateRuleRequest,
+    ) -> Result<BridgeBrowserMutationResponse, String> {
+        let (final_group_id, final_group_name) = {
+            let mut st = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+            ensure_browser_default_group(&mut st.browser_groups);
+
+            let valid_browser_targets: HashSet<String> = st
+                .strategy_channels
+                .iter()
+                .filter(|c| matches!(c.channel_kind, ChannelKind::BrowserPort))
+                .map(|c| c.id.clone())
+                .collect();
+
+            let src_idx = st
+                .browser_groups
+                .iter()
+                .position(|g| g.id == group_id)
+                .ok_or_else(|| format!("未找到浏览器分组: {group_id}"))?;
+
+            let rule_idx = st.browser_groups[src_idx]
+                .rules
+                .iter()
+                .position(|r| r.id == rule_id)
+                .ok_or_else(|| format!("未找到浏览器规则: {rule_id}"))?;
+
+            let mut rule = st.browser_groups[src_idx].rules.remove(rule_idx);
+            if let Some(rt) = req.rule_type {
+                rule.rule_type = rt;
+            }
+            if let Some(pat) = req.pattern {
+                let norm = normalize_browser_rule_pattern(&pat, rule.rule_type);
+                if norm.is_empty() {
+                    return Err("规则内容不能为空".to_string());
+                }
+                rule.pattern = norm;
+            }
+            if let Some(act) = req.action {
+                rule.action = act;
+                if act == RuleAction::Direct {
+                    rule.target_id = None;
+                }
+            }
+            if let Some(tid_opt) = req.target_id {
+                rule.target_id = if rule.action == RuleAction::Direct {
+                    None
+                } else {
+                    tid_opt
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty() && valid_browser_targets.contains(s))
+                };
+            }
+            if let Some(en) = req.enabled {
+                rule.enabled = en;
+            }
+            if let Some(note_opt) = req.note {
+                rule.note = note_opt;
+            }
+
+            let dst_idx = if let Some(new_gid) = req
+                .new_group_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                st.browser_groups
+                    .iter()
+                    .position(|g| g.id == new_gid)
+                    .unwrap_or(src_idx)
+            } else {
+                src_idx
+            };
+
+            if dst_idx == src_idx {
+                let insert_pos = rule_idx.min(st.browser_groups[dst_idx].rules.len());
+                st.browser_groups[dst_idx].rules.insert(insert_pos, rule);
+            } else {
+                st.browser_groups[dst_idx].rules.push(rule);
+            }
+
+            let gid = st.browser_groups[dst_idx].id.clone();
+            let gname = st.browser_groups[dst_idx].name.clone();
+            self.storage.save(&st).map_err(|e| e.to_string())?;
+            (gid, gname)
+        };
+
+        self.logs.info(
+            "browser",
+            format!("浏览器规则已更新 ({rule_id} -> {final_group_name})"),
+        );
+
+        #[cfg(feature = "core-mihomo")]
+        {
+            let _ = self.reload_mihomo_if_running().await;
+        }
+
+        Ok(BridgeBrowserMutationResponse {
+            ok: true,
+            added: 0,
+            skipped_duplicates: 0,
+            group_id: final_group_id,
+            group_name: final_group_name,
+            rule_id: Some(rule_id),
+        })
+    }
+
+    pub async fn browser_delete_rule_from_bridge(
+        self: &Arc<Self>,
+        group_id: String,
+        rule_id: String,
+    ) -> Result<BridgeBrowserMutationResponse, String> {
+        let group_name = {
+            let mut st = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+            ensure_browser_default_group(&mut st.browser_groups);
+
+            let idx = st
+                .browser_groups
+                .iter()
+                .position(|g| g.id == group_id)
+                .ok_or_else(|| format!("未找到浏览器分组: {group_id}"))?;
+            let before = st.browser_groups[idx].rules.len();
+            st.browser_groups[idx].rules.retain(|r| r.id != rule_id);
+            if st.browser_groups[idx].rules.len() == before {
+                return Err(format!("未找到浏览器规则: {rule_id}"));
+            }
+            let gname = st.browser_groups[idx].name.clone();
+            self.storage.save(&st).map_err(|e| e.to_string())?;
+            gname
+        };
+
+        self.logs.info(
+            "browser",
+            format!("浏览器规则已删除 ({rule_id}，分组：{group_name})"),
+        );
+
+        #[cfg(feature = "core-mihomo")]
+        {
+            let _ = self.reload_mihomo_if_running().await;
+        }
+
+        Ok(BridgeBrowserMutationResponse {
+            ok: true,
+            added: 0,
+            skipped_duplicates: 0,
+            group_id,
+            group_name,
+            rule_id: Some(rule_id),
+        })
+    }
+
+    pub async fn save_browser_groups(
+        self: &Arc<Self>,
+        mut groups: Vec<AppGroup>,
+    ) -> Result<AppStateSnapshot, String> {
+        ensure_browser_default_group(&mut groups);
+        {
+            let mut st = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+            st.browser_groups = groups;
+            self.storage.save(&st).map_err(|e| e.to_string())?;
+        }
+        self.logs.info("browser", "浏览器专属规则分组已保存");
+
+        #[cfg(feature = "core-mihomo")]
+        {
+            let _ = self.reload_mihomo_if_running().await;
+        }
+
+        Ok(self.snapshot())
+    }
+
+    #[cfg(feature = "core-mihomo")]
+    pub async fn clone_main_channels_to_browser(
+        self: &Arc<Self>,
+    ) -> Result<AppStateSnapshot, String> {
+        let copied_count = {
+            let mut st = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+            let main_channels: Vec<crate::model::StrategyChannel> = st
+                .strategy_channels
+                .iter()
+                .filter(|c| matches!(c.channel_kind, ChannelKind::MainPort))
+                .cloned()
+                .collect();
+
+            let mut existing_browser_names: HashSet<String> = st
+                .strategy_channels
+                .iter()
+                .filter(|c| matches!(c.channel_kind, ChannelKind::BrowserPort))
+                .map(|c| c.name.to_ascii_lowercase())
+                .collect();
+
+            let mut added = 0usize;
+            for mut ch in main_channels {
+                let candidate_name = if existing_browser_names.contains(&ch.name.to_ascii_lowercase())
+                {
+                    format!("{} (浏览器)", ch.name)
+                } else {
+                    ch.name.clone()
+                };
+                if existing_browser_names.contains(&candidate_name.to_ascii_lowercase()) {
+                    continue;
+                }
+                existing_browser_names.insert(candidate_name.to_ascii_lowercase());
+                ch.id = unique_id("ch_br");
+                ch.name = candidate_name;
+                ch.channel_kind = ChannelKind::BrowserPort;
+                st.strategy_channels.push(ch);
+                added += 1;
+            }
+            self.storage.save(&st).map_err(|e| e.to_string())?;
+            added
+        };
+
+        self.logs.info(
+            "browser",
+            format!("已从主路由端口复制 {copied_count} 条策略到浏览器专属端口"),
+        );
+        self.reconcile_pac_and_sysproxy();
+        self.reload_mihomo_if_running().await?;
+        Ok(self.snapshot())
+    }
+
     pub fn check_sysproxy_conflict(&self) -> Result<Option<ManualProxyConflict>, String> {
         if self.persisted_clone().settings.network_takeover_mode != NetworkTakeoverMode::Pac {
             return Ok(None);
@@ -1570,6 +2293,284 @@ impl AppState {
         Ok(self.snapshot())
     }
 
+    pub fn build_prune_seed_conns(
+        &self,
+        target_app: Option<&str>,
+    ) -> Vec<crate::discovery::CapturedConn> {
+        let persisted = self.persisted_clone();
+        let groups = self.merged_groups(&persisted);
+        let filter_needle = target_app
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+
+        let mut custom_seeds: Vec<crate::discovery::CapturedConn> = Vec::new();
+        let mut preset_seeds: Vec<crate::discovery::CapturedConn> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+
+        for group in groups {
+            if !group.enabled {
+                continue;
+            }
+            if let Some(ref needle) = filter_needle {
+                if !group.name.to_ascii_lowercase().contains(needle) {
+                    continue;
+                }
+            }
+            for rule in &group.rules {
+                if !rule.enabled || rule.action != RuleAction::Proxy {
+                    continue;
+                }
+                let raw = rule
+                    .pattern
+                    .trim()
+                    .trim_start_matches("*.")
+                    .trim_start_matches('.')
+                    .to_ascii_lowercase();
+                let host = match rule.rule_type {
+                    RuleType::DomainExact | RuleType::DomainSuffix => {
+                        if raw.is_empty() || raw.contains('*') || raw.contains('/') {
+                            continue;
+                        }
+                        raw
+                    }
+                    RuleType::IpCidr => {
+                        let stripped = raw.strip_suffix("/32").unwrap_or(&raw);
+                        if stripped.parse::<std::net::IpAddr>().is_ok() {
+                            stripped.to_string()
+                        } else {
+                            continue;
+                        }
+                    }
+                    RuleType::UrlPattern => continue,
+                };
+
+                if !seen.insert(host.clone()) {
+                    continue;
+                }
+
+                let is_ip = host.parse::<std::net::IpAddr>().is_ok();
+                let conn = crate::discovery::CapturedConn {
+                    host: host.clone(),
+                    port: 443,
+                    is_https: true,
+                    process_name: Some(format!("规则分组: {}", group.name)),
+                    pid: None,
+                    src_port: None,
+                    parent_process: Some(if group.is_preset {
+                        "内置预设".to_string()
+                    } else {
+                        "自定义规则".to_string()
+                    }),
+                    protocol: "HTTPS".to_string(),
+                    source: "rules".to_string(),
+                    resolved_ip: if is_ip { Some(host) } else { None },
+                    note: Some(format!("现有代理规则: {}", rule.pattern)),
+                    hit_count: 1,
+                    direct_failed: false,
+                    first_seen_ms: now,
+                    last_seen_ms: now,
+                };
+                if !group.is_preset {
+                    custom_seeds.push(conn);
+                } else {
+                    preset_seeds.push(conn);
+                }
+            }
+        }
+
+        // Prioritize custom & IP rules first, cap at 100 targets so live probing stays fast
+        custom_seeds.extend(preset_seeds);
+        custom_seeds.truncate(100);
+        custom_seeds
+    }
+
+    pub fn prune_discovery_rules(&self, domains: Vec<String>) -> Result<AppStateSnapshot, String> {
+        let targets: HashSet<String> = domains
+            .into_iter()
+            .map(|d| {
+                d.trim()
+                    .trim_start_matches("*.")
+                    .trim_start_matches('.')
+                    .to_ascii_lowercase()
+            })
+            .filter(|d| !d.is_empty())
+            .collect();
+
+        if targets.is_empty() {
+            return Ok(self.snapshot());
+        }
+
+        let rule_matches_any = |rule: &RuleItem| -> bool {
+            if rule.action != RuleAction::Proxy {
+                return false;
+            }
+            let norm_pat = rule
+                .pattern
+                .trim()
+                .trim_start_matches("*.")
+                .trim_start_matches('.')
+                .to_ascii_lowercase();
+            if norm_pat.is_empty() {
+                return false;
+            }
+            targets.iter().any(|host| match rule.rule_type {
+                RuleType::DomainExact => norm_pat == *host,
+                RuleType::DomainSuffix => {
+                    norm_pat == *host || host.ends_with(&format!(".{norm_pat}"))
+                }
+                RuleType::IpCidr => {
+                    let stripped = norm_pat.strip_suffix("/32").unwrap_or(&norm_pat);
+                    stripped == host
+                }
+                RuleType::UrlPattern => norm_pat.contains(host),
+            })
+        };
+
+        let mut pruned_count: usize = 0;
+
+        {
+            let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+
+            // 1. Remove matching proxy rules from custom_groups
+            for group in &mut state.custom_groups {
+                let before = group.rules.len();
+                group.rules.retain(|r| !rule_matches_any(r));
+                pruned_count += before.saturating_sub(group.rules.len());
+            }
+
+            // 2. Remove matching added_rules & disable matching base rules in preset_overlay
+            for preset in &self.presets {
+                let matching_base_ids: Vec<String> = preset
+                    .rules
+                    .iter()
+                    .filter(|r| rule_matches_any(r))
+                    .map(|r| r.id.clone())
+                    .collect();
+
+                let has_matching_added = state
+                    .preset_overlay
+                    .groups
+                    .get(&preset.id)
+                    .map(|ov| ov.added_rules.iter().any(&rule_matches_any))
+                    .unwrap_or(false);
+
+                if !matching_base_ids.is_empty() || has_matching_added {
+                    let overlay = state
+                        .preset_overlay
+                        .groups
+                        .entry(preset.id.clone())
+                        .or_default();
+                    let before_added = overlay.added_rules.len();
+                    overlay.added_rules.retain(|r| !rule_matches_any(r));
+                    pruned_count += before_added.saturating_sub(overlay.added_rules.len());
+
+                    for id in matching_base_ids {
+                        if !overlay.disabled_rule_ids.contains(&id) {
+                            overlay.disabled_rule_ids.push(id);
+                            pruned_count += 1;
+                        }
+                    }
+                }
+            }
+
+            self.storage.save(&state).map_err(|e| e.to_string())?;
+        }
+
+        self.logs.info(
+            "discovery",
+            format!(
+                "减量探测已移出/禁用 {} 条代理规则（涉及 {} 个主机），已回迁直连",
+                pruned_count,
+                targets.len()
+            ),
+        );
+        self.reconcile_pac_and_sysproxy();
+        Ok(self.snapshot())
+    }
+
+    /// Background watcher that keeps System PAC / System Proxy takeover effective
+    /// whenever the OS network environment changes (Wi-Fi switch, Ethernet plug/unplug,
+    /// sleep/wake, VPN toggle) or when the OS resets proxy settings.
+    pub fn spawn_network_change_watcher(self: &Arc<Self>) {
+        let state = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            let mut last_fingerprint: Option<String> = None;
+            let mut tick: u64 = 0;
+
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                tick = tick.saturating_add(1);
+
+                let settings = state.persisted_clone().settings;
+                if !settings.auto_adapt_network_change {
+                    last_fingerprint = None;
+                    continue;
+                }
+
+                let sp_status = {
+                    let sp = state.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
+                    sp.status().clone()
+                };
+                if matches!(sp_status, SysProxyStatus::Inactive) {
+                    last_fingerprint = None;
+                    continue;
+                }
+
+                let expected_pac_port = settings.pac_port;
+                let expect_pac = settings.network_takeover_mode == NetworkTakeoverMode::Pac;
+                let check_drift = tick % 3 == 0;
+
+                let probe = tokio::task::spawn_blocking(move || {
+                    capture_network_change_fingerprint(expect_pac, expected_pac_port, check_drift)
+                })
+                .await
+                .unwrap_or(None);
+
+                let Some((fp, proxy_drifted)) = probe else {
+                    continue;
+                };
+
+                let network_changed = match &last_fingerprint {
+                    Some(prev) => *prev != fp,
+                    None => false,
+                };
+                last_fingerprint = Some(fp);
+
+                if network_changed || proxy_drifted {
+                    // Let the OS finish settling the new interface before re-applying
+                    if network_changed {
+                        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                    }
+                    // Re-check that user hasn't disabled the option or turned off sysproxy
+                    let still_enabled = state.persisted_clone().settings.auto_adapt_network_change;
+                    let still_active = {
+                        let sp = state.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
+                        !matches!(sp.status(), SysProxyStatus::Inactive)
+                    };
+                    if still_enabled && still_active {
+                        let reason = if network_changed {
+                            "检测到网络环境变化，已自动重新应用系统 PAC / 代理接管"
+                        } else {
+                            "检测到系统代理/PAC 状态被外部重置，已自动恢复接管"
+                        };
+                        state.logs.info("sysproxy", reason);
+                        let st = Arc::clone(&state);
+                        let _ = tokio::task::spawn_blocking(move || {
+                            st.reconcile_pac_and_sysproxy();
+                        })
+                        .await;
+                    }
+                }
+            }
+        });
+    }
+
     #[cfg(feature = "core-mihomo")]
     pub fn persist_subscriptions(&self, subs: &[SubscriptionRecord]) -> Result<(), String> {
         save_subscriptions_to_disk(&self.data_dir, subs)
@@ -1621,7 +2622,7 @@ impl AppState {
         let groups = self.merged_groups(&state);
         let controller_port = pick_free_loopback_port(19090);
 
-        let extra_opts = mihomo_extra_options(&state.settings);
+        let extra_opts = mihomo_extra_options(&state);
         let yaml = match generate_mihomo_config_with_options(
             &pool,
             &state.strategy_channels,
@@ -1899,7 +2900,7 @@ impl AppState {
         }
 
         let controller_port = ctrl.controller_port();
-        let extra_opts = mihomo_extra_options(&state.settings);
+        let extra_opts = mihomo_extra_options(&state);
         let yaml = generate_mihomo_config_with_options(
             &pool,
             &state.strategy_channels,
@@ -2163,6 +3164,7 @@ pub fn build_pac_compile_input(
             }
             let port = match &ch.channel_kind {
                 ChannelKind::MainPort => state.settings.main_proxy_port,
+                ChannelKind::BrowserPort => state.settings.browser_proxy_port,
                 ChannelKind::StandalonePort { port, .. } => *port,
             };
             targets.insert(
@@ -2183,6 +3185,135 @@ pub fn build_pac_compile_input(
         targets,
         groups,
         diagnostic,
+    }
+}
+
+const BROWSER_MULTI_PART_TLDS: &[&str] = &[
+    "co.uk", "org.uk", "gov.uk", "ac.uk", "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
+    "com.hk", "org.hk", "co.jp", "ne.jp", "or.jp", "com.tw", "org.tw", "com.au", "com.sg",
+    "com.my", "com.br", "com.mx", "co.kr", "co.nz", "co.in", "co.za",
+];
+
+fn normalize_browser_host(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let without_scheme = if let Some((_, rest)) = trimmed.split_once("://") {
+        rest
+    } else {
+        trimmed.as_str()
+    };
+    let host_part = without_scheme.split('/').next().unwrap_or(without_scheme);
+    let host_no_port = if host_part.starts_with('[') {
+        host_part
+            .split(']')
+            .next()
+            .unwrap_or(host_part)
+            .trim_start_matches('[')
+    } else {
+        host_part.split(':').next().unwrap_or(host_part)
+    };
+    host_no_port
+        .trim_start_matches("*.")
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .to_string()
+}
+
+fn extract_apex_domain(host: &str) -> String {
+    let clean = normalize_browser_host(host);
+    if clean.is_empty() || clean.parse::<IpAddr>().is_ok() {
+        return String::new();
+    }
+    let parts: Vec<&str> = clean.split('.').filter(|p| !p.is_empty()).collect();
+    if parts.len() <= 2 {
+        return clean;
+    }
+    let last_two = format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+    if BROWSER_MULTI_PART_TLDS.contains(&last_two.as_str()) && parts.len() >= 3 {
+        return format!("{}.{}", parts[parts.len() - 3], last_two);
+    }
+    last_two
+}
+
+fn normalize_browser_rule_pattern(raw: &str, rule_type: RuleType) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    match rule_type {
+        RuleType::DomainExact | RuleType::DomainSuffix => normalize_browser_host(trimmed),
+        RuleType::IpCidr => {
+            if let Ok(ip) = trimmed.parse::<IpAddr>() {
+                match ip {
+                    IpAddr::V4(_) => format!("{trimmed}/32"),
+                    IpAddr::V6(_) => format!("{trimmed}/128"),
+                }
+            } else {
+                trimmed.to_string()
+            }
+        }
+        RuleType::UrlPattern => trimmed.to_string(),
+    }
+}
+
+/// Captures a lightweight OS network fingerprint (and optionally checks if macOS PAC auto-proxy
+/// state drifted). Returns `Some((fingerprint, proxy_drifted))`.
+fn capture_network_change_fingerprint(
+    expect_pac: bool,
+    expected_pac_port: u16,
+    check_drift: bool,
+) -> Option<(String, bool)> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        let nwi = Command::new("/usr/sbin/scutil")
+            .arg("--nwi")
+            .output()
+            .ok()?;
+        let nwi_text = String::from_utf8_lossy(&nwi.stdout);
+        // Extract stable interface / reachability lines (skip noisy counters if any)
+        let fp = nwi_text.trim().to_string();
+        if fp.is_empty() {
+            return None;
+        }
+
+        let mut drifted = false;
+        if check_drift && expect_pac {
+            if let Ok(proxy_out) = Command::new("/usr/sbin/scutil").arg("--proxy").output() {
+                let text = String::from_utf8_lossy(&proxy_out.stdout);
+                let pac_enabled = text.contains("ProxyAutoConfigEnable : 1");
+                let expected_port_token = format!(":{expected_pac_port}/proxy.pac");
+                let pac_url_ok = text.contains(&expected_port_token);
+                if !pac_enabled || !pac_url_ok {
+                    drifted = true;
+                }
+            }
+        }
+        Some((fp, drifted))
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        let _ = (expect_pac, expected_pac_port, check_drift);
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = Command::new("netsh")
+            .args(["interface", "show", "interface"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        let fp = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if fp.is_empty() {
+            None
+        } else {
+            Some((fp, false))
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (expect_pac, expected_pac_port, check_drift);
+        None
     }
 }
 
@@ -2623,9 +3754,141 @@ proxies:
         let status = state.stop_mihomo();
         assert!(!status.running);
         assert_eq!(status.total_nodes, 1);
-        assert_eq!(status.active_channels, 1);
+        assert_eq!(status.active_channels, 2);
         assert!(!status.work_dir.is_empty());
         assert!(status.scheduler_interval_secs >= 15);
+
+        state.shutdown_cleanup();
+        let _ = std::fs::remove_dir_all(tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_browser_bridge_crud_and_smart_group_matching() {
+        let (state, tmp_dir) = create_test_state("browser_bridge").await;
+
+        // 1. Initial browser state only exposes BrowserPort channels and built-in default group
+        let br_state = state.browser_bridge_state();
+        assert_eq!(br_state.default_group_id, BROWSER_DEFAULT_GROUP_ID);
+        assert_eq!(br_state.channels.len(), 1);
+        assert_eq!(br_state.channels[0].id, "ch_browser_default");
+        assert_eq!(br_state.groups.len(), 1);
+        assert_eq!(br_state.groups[0].id, BROWSER_DEFAULT_GROUP_ID);
+
+        // 2. Unmatched host falls back to built-in default group
+        let fallback_match = state.match_browser_group_for_hosts(BridgeMatchGroupRequest {
+            host: Some("unknown-site.example.org".to_string()),
+            hosts: vec![],
+        });
+        assert_eq!(fallback_match.group_id, BROWSER_DEFAULT_GROUP_ID);
+        assert_eq!(fallback_match.matched_by, "default");
+
+        // 3. Add a rule into a new browser group "Dev"
+        let add_res = state
+            .browser_add_rules_from_bridge(BridgeBrowserAddRulesRequest {
+                group_id: None,
+                new_group_name: Some("Dev".to_string()),
+                target_id: Some("ch_browser_default".to_string()),
+                rules: vec![crate::pac::BridgeRuleInput {
+                    pattern: "*.github.com".to_string(),
+                    rule_type: Some(RuleType::DomainSuffix),
+                    action: Some(RuleAction::Proxy),
+                    target_id: None,
+                    note: None,
+                }],
+            })
+            .await
+            .expect("browser add should succeed");
+        assert_eq!(add_res.added, 1);
+        assert_eq!(add_res.group_name, "Dev");
+        let rule_id = add_res.rule_id.clone().expect("rule_id should be returned");
+
+        // 4. Smart match now matches subdomain api.github.com -> "Dev"
+        let smart_match = state.match_browser_group_for_hosts(BridgeMatchGroupRequest {
+            host: Some("api.github.com".to_string()),
+            hosts: vec![],
+        });
+        assert_eq!(smart_match.group_id, add_res.group_id);
+        assert_eq!(smart_match.matched_by, "existing_group");
+
+        // 5. Update rule pattern and move to default group
+        let upd_res = state
+            .browser_update_rule_from_bridge(
+                add_res.group_id.clone(),
+                rule_id.clone(),
+                BridgeBrowserUpdateRuleRequest {
+                    pattern: Some("gist.github.com".to_string()),
+                    rule_type: Some(RuleType::DomainExact),
+                    action: Some(RuleAction::Direct),
+                    target_id: Some(None),
+                    enabled: Some(true),
+                    new_group_id: Some(BROWSER_DEFAULT_GROUP_ID.to_string()),
+                    note: None,
+                },
+            )
+            .await
+            .expect("browser update should succeed");
+        assert_eq!(upd_res.group_id, BROWSER_DEFAULT_GROUP_ID);
+
+        // 6. Delete rule from default group; default group itself remains protected
+        let del_res = state
+            .browser_delete_rule_from_bridge(BROWSER_DEFAULT_GROUP_ID.to_string(), rule_id)
+            .await
+            .expect("browser delete should succeed");
+        assert!(del_res.ok);
+
+        let after = state.browser_bridge_state();
+        assert!(after
+            .groups
+            .iter()
+            .any(|g| g.id == BROWSER_DEFAULT_GROUP_ID && g.rules.is_empty()));
+
+        // Verify system custom_groups were untouched (Scheme A isolation)
+        assert!(state.persisted_clone().custom_groups.is_empty());
+
+        state.shutdown_cleanup();
+        let _ = std::fs::remove_dir_all(tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_prune_discovery_rules_and_seed_conns() {
+        let (state, tmp_dir) = create_test_state("prune_discovery").await;
+
+        // Default setting: auto_adapt_network_change is true
+        assert!(state.persisted_clone().settings.auto_adapt_network_change);
+
+        // Add a custom group with an IP rule + domain rule
+        let snap = state
+            .apply_discovery_suggestions(
+                "".to_string(),
+                Some("PruneTestGroup".to_string()),
+                None,
+                vec!["182.50.10.168".to_string(), "example-prune.com".to_string()],
+                false,
+            )
+            .expect("apply_discovery_suggestions should succeed");
+        assert!(snap
+            .state
+            .custom_groups
+            .iter()
+            .any(|g| g.name == "PruneTestGroup" && g.rules.len() == 2));
+
+        // Seed conns for Prune mode should include our custom hosts
+        let seeds = state.build_prune_seed_conns(Some("PruneTestGroup"));
+        assert!(seeds.iter().any(|c| c.host == "182.50.10.168" && c.source == "rules"));
+        assert!(seeds.iter().any(|c| c.host == "example-prune.com" && c.source == "rules"));
+
+        // Prune 182.50.10.168 -> should remove it from custom_groups while keeping example-prune.com
+        let after = state
+            .prune_discovery_rules(vec!["182.50.10.168".to_string()])
+            .expect("prune_discovery_rules should succeed");
+        let grp = after
+            .state
+            .custom_groups
+            .iter()
+            .find(|g| g.name == "PruneTestGroup")
+            .expect("custom group should still exist");
+        assert_eq!(grp.rules.len(), 1);
+        assert_eq!(grp.rules[0].pattern, "example-prune.com");
 
         state.shutdown_cleanup();
         let _ = std::fs::remove_dir_all(tmp_dir);

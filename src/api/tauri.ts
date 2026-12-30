@@ -10,6 +10,7 @@ import type {
   DiscoveryMode,
   DiscoveryProbeResult,
   DiscoveryStatus,
+  DiscoveryTelemetrySnapshot,
   ExtensionGuideInfo,
   ExternalPortConfig,
   LogEntry,
@@ -160,6 +161,11 @@ export async function openExtensionFolder(): Promise<string> {
   return invoke<string>("open_extension_folder");
 }
 
+export async function saveBrowserGroups(groups: AppGroup[]): Promise<AppStateSnapshot> {
+  if (!isTauriRuntime()) return mockBackend.saveBrowserGroups(groups);
+  return invoke<AppStateSnapshot>("save_browser_groups", { groups });
+}
+
 // 3. Auto-Discovery Commands
 export async function listRunningApps(): Promise<string[]> {
   if (!isTauriRuntime()) return mockBackend.listRunningApps();
@@ -189,6 +195,21 @@ export async function getDiscoveryStatus(): Promise<DiscoveryStatus> {
   return invoke<DiscoveryStatus>("get_discovery_status");
 }
 
+export async function getDiscoveryTelemetry(): Promise<DiscoveryTelemetrySnapshot> {
+  if (!isTauriRuntime()) return mockBackend.getDiscoveryTelemetry();
+  return invoke<DiscoveryTelemetrySnapshot>("get_discovery_telemetry");
+}
+
+export async function openDiscoveryRadarWindow(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>("open_discovery_radar_window");
+}
+
+export async function closeDiscoveryRadarWindow(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>("close_discovery_radar_window");
+}
+
 export async function applyDiscoverySuggestions(params: {
   groupId: string;
   newGroupName: string | null;
@@ -206,6 +227,13 @@ export async function applyDiscoverySuggestions(params: {
     );
   }
   return invoke<AppStateSnapshot>("apply_discovery_suggestions", params);
+}
+
+export async function pruneDiscoveryRules(domains: string[]): Promise<AppStateSnapshot> {
+  if (!isTauriRuntime()) {
+    return mockBackend.pruneDiscoveryRules(domains);
+  }
+  return invoke<AppStateSnapshot>("prune_discovery_rules", { domains });
 }
 
 // 4. Embedded Core (MeiRoute) Commands
@@ -284,6 +312,11 @@ export async function saveStrategyChannels(
 ): Promise<AppStateSnapshot> {
   if (!isTauriRuntime()) return mockBackend.saveStrategyChannels(channels);
   return invoke<AppStateSnapshot>("save_strategy_channels", { channels });
+}
+
+export async function cloneMainChannelsToBrowser(): Promise<AppStateSnapshot> {
+  if (!isTauriRuntime()) return mockBackend.cloneMainChannelsToBrowser();
+  return invoke<AppStateSnapshot>("clone_main_channels_to_browser");
 }
 
 export async function getChannelStatuses(): Promise<Record<string, ChannelRuntimeStatus>> {
@@ -388,6 +421,11 @@ export async function openMainWindow(
 export async function hideTrayPopover(): Promise<void> {
   if (!isTauriRuntime()) return;
   return invoke<void>("hide_tray_popover");
+}
+
+export async function resizeTrayPopover(height: number): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>("resize_tray_popover", { height });
 }
 
 export async function safeQuit(): Promise<void> {

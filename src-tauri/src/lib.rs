@@ -148,9 +148,9 @@ fn position_and_show_popover(
 
 fn toggle_tray_popover(app: &AppHandle, tray_rect: Rect) {
     #[cfg(feature = "core-mihomo")]
-    let (win_w, win_h): (f64, f64) = (328.0, 480.0);
+    let (win_w, win_h): (f64, f64) = (360.0, 560.0);
     #[cfg(not(feature = "core-mihomo"))]
-    let (win_w, win_h): (f64, f64) = (292.0, 340.0);
+    let (win_w, win_h): (f64, f64) = (324.0, 380.0);
 
     if let Some(existing) = app.get_webview_window(TRAY_POPOVER_LABEL) {
         if existing.is_visible().unwrap_or(false) {
@@ -294,9 +294,10 @@ pub fn run() {
                 .unwrap_or_else(|_| data_dir.join("logs"));
 
             let app_state = tauri::async_runtime::block_on(AppState::initialize(data_dir, log_dir))
-                .map_err(|e| std::io::Error::other(e))?;
+                .map_err(std::io::Error::other)?;
 
             let silent_start = app_state.persisted_clone().settings.silent_start;
+            app_state.spawn_network_change_watcher();
             app.manage(Arc::clone(&app_state));
 
             setup_tray(app.handle(), Arc::clone(&app_state))?;
@@ -355,14 +356,20 @@ pub fn run() {
         commands::pac_cmds::clear_app_logs,
         commands::pac_cmds::open_main_window,
         commands::pac_cmds::hide_tray_popover,
+        commands::pac_cmds::resize_tray_popover,
         commands::pac_cmds::safe_quit,
         commands::pac_cmds::get_extension_info,
         commands::pac_cmds::open_extension_folder,
+        commands::pac_cmds::save_browser_groups,
         commands::discovery_cmds::list_running_apps,
         commands::discovery_cmds::start_discovery,
         commands::discovery_cmds::stop_discovery_and_probe,
         commands::discovery_cmds::get_discovery_status,
+        commands::discovery_cmds::get_discovery_telemetry,
         commands::discovery_cmds::apply_discovery_suggestions,
+        commands::discovery_cmds::prune_discovery_rules,
+        commands::discovery_cmds::open_discovery_radar_window,
+        commands::discovery_cmds::close_discovery_radar_window,
         commands::core_cmds::list_subscriptions,
         commands::core_cmds::add_subscription_url,
         commands::core_cmds::import_subscription_yaml,
@@ -373,6 +380,7 @@ pub fn run() {
         commands::core_cmds::set_subscription_manual_quota,
         commands::core_cmds::get_unified_nodes,
         commands::core_cmds::save_strategy_channels,
+        commands::core_cmds::clone_main_channels_to_browser,
         commands::core_cmds::get_channel_statuses,
         commands::core_cmds::trigger_strategy_evaluation,
         commands::core_cmds::get_mihomo_status,
@@ -412,14 +420,20 @@ pub fn run() {
         commands::pac_cmds::clear_app_logs,
         commands::pac_cmds::open_main_window,
         commands::pac_cmds::hide_tray_popover,
+        commands::pac_cmds::resize_tray_popover,
         commands::pac_cmds::safe_quit,
         commands::pac_cmds::get_extension_info,
         commands::pac_cmds::open_extension_folder,
+        commands::pac_cmds::save_browser_groups,
         commands::discovery_cmds::list_running_apps,
         commands::discovery_cmds::start_discovery,
         commands::discovery_cmds::stop_discovery_and_probe,
         commands::discovery_cmds::get_discovery_status,
+        commands::discovery_cmds::get_discovery_telemetry,
         commands::discovery_cmds::apply_discovery_suggestions,
+        commands::discovery_cmds::prune_discovery_rules,
+        commands::discovery_cmds::open_discovery_radar_window,
+        commands::discovery_cmds::close_discovery_radar_window,
     ]);
 
     let app = builder

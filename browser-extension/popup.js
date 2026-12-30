@@ -1,62 +1,19 @@
 "use strict";
 
-const DEFAULT_PORT = 17888;
+const DEFAULT_BRIDGE_PORT = 17888;
+const DEFAULT_BROWSER_PROXY_PORT = 17895;
 const NEW_GROUP_VALUE = "__new__";
+const DIRECT_CHANNEL_VALUE = "__direct__";
+const DEFAULT_GROUP_ID = "browser_default";
+
 const STORAGE_KEYS = {
-  PORT: "mei_pac_port",
-  LAST_GROUP: "mei_last_group_id",
-  MERGE_APEX: "mei_merge_apex",
+  BRIDGE_PORT: "mei_pac_port",
 };
 
 const MULTI_PART_TLDS = new Set([
-  "co.uk",
-  "org.uk",
-  "gov.uk",
-  "ac.uk",
-  "com.cn",
-  "net.cn",
-  "org.cn",
-  "gov.cn",
-  "edu.cn",
-  "com.hk",
-  "org.hk",
-  "net.hk",
-  "edu.hk",
-  "gov.hk",
-  "co.jp",
-  "ne.jp",
-  "or.jp",
-  "ac.jp",
-  "go.jp",
-  "com.tw",
-  "org.tw",
-  "net.tw",
-  "edu.tw",
-  "gov.tw",
-  "com.au",
-  "net.au",
-  "org.au",
-  "com.sg",
-  "com.my",
-  "com.br",
-  "com.mx",
-  "co.kr",
-  "co.nz",
-  "co.in",
-  "co.id",
-  "co.th",
-  "com.vn",
-  "com.tr",
-  "com.ar",
-  "com.ua",
-  "co.za",
-  "com.ph",
-  "com.pk",
-  "com.eg",
-  "com.sa",
-  "com.ng",
-  "com.co",
-  "com.pe",
+  "co.uk", "org.uk", "gov.uk", "ac.uk", "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
+  "com.hk", "org.hk", "net.hk", "co.jp", "ne.jp", "or.jp", "com.tw", "org.tw",
+  "com.au", "com.sg", "com.my", "com.br", "com.mx", "co.kr", "co.nz", "co.in", "co.za",
 ]);
 
 const ERROR_LABELS = {
@@ -67,127 +24,107 @@ const ERROR_LABELS = {
   "net::ERR_CONNECTION_REFUSED": "连接拒绝",
   "net::ERR_NAME_NOT_RESOLVED": "DNS 失败",
   "net::ERR_SSL_PROTOCOL_ERROR": "SSL 错误",
-  "net::ERR_SSL_VERSION_OR_CIPHER_MISMATCH": "SSL 错误",
-  "net::ERR_CERT_AUTHORITY_INVALID": "证书异常",
-  "net::ERR_CERT_COMMON_NAME_INVALID": "证书不匹配",
-  "net::ERR_EMPTY_RESPONSE": "空响应",
-  "net::ERR_QUIC_PROTOCOL_ERROR": "QUIC 失败",
-  "net::ERR_HTTP2_PROTOCOL_ERROR": "H2 失败",
   "net::ERR_TUNNEL_CONNECTION_FAILED": "隧道失败",
   "net::ERR_PROXY_CONNECTION_FAILED": "代理失败",
   "net::ERR_ADDRESS_UNREACHABLE": "不可达",
-  "net::ERR_NETWORK_ACCESS_DENIED": "访问被拒",
-  MANUAL_CURRENT_HOST: "当前页",
-};
-
-const PROXY_MODE_LABELS = {
-  whitelist: "白名单模式",
-  global: "全局模式",
-  direct: "直连模式",
 };
 
 const state = {
-  port: DEFAULT_PORT,
+  bridgePort: DEFAULT_BRIDGE_PORT,
+  browserProxyPort: DEFAULT_BROWSER_PROXY_PORT,
+  proxyEnabled: false,
   connected: false,
-  health: null,
-  groups: [],
-  targets: [],
-  lastGroupId: "",
-  mergeApex: true,
+  defaultGroupId: DEFAULT_GROUP_ID,
+  channels: [], // BrowserPort channels only
+  groups: [], // browser_groups only
+  activeTab: "editor", // "editor" | "rules"
   currentTabId: null,
   currentTabHost: null,
-  items: [], // { host, error, count, lastSeen, sampleUrl, manual }
-  selectedHosts: new Set(),
+  failures: [],
+  selectedFailures: new Set(),
+  editingRule: null, // { groupId, ruleId } | null
+  userTouchedGroup: false,
+  matchTimer: null,
   submitting: false,
 };
 
 const els = {
   statusPill: document.getElementById("statusPill"),
   statusText: document.getElementById("statusText"),
-  proxyModeTag: document.getElementById("proxyModeTag"),
+  browserPortTag: document.getElementById("browserPortTag"),
   portToggleBtn: document.getElementById("portToggleBtn"),
   portPanel: document.getElementById("portPanel"),
   portInput: document.getElementById("portInput"),
   portSaveBtn: document.getElementById("portSaveBtn"),
   offlineBanner: document.getElementById("offlineBanner"),
 
+  proxySwitchCard: document.getElementById("proxySwitchCard"),
+  proxySwitchTitle: document.getElementById("proxySwitchTitle"),
+  proxySwitchSub: document.getElementById("proxySwitchSub"),
+  proxyMasterToggle: document.getElementById("proxyMasterToggle"),
+
+  tabEditorBtn: document.getElementById("tabEditorBtn"),
+  tabRulesBtn: document.getElementById("tabRulesBtn"),
+  totalRulesBadge: document.getElementById("totalRulesBadge"),
+  tabEditorPanel: document.getElementById("tabEditorPanel"),
+  tabRulesPanel: document.getElementById("tabRulesPanel"),
+
+  omegaFormTitle: document.getElementById("omegaFormTitle"),
+  cancelEditBtn: document.getElementById("cancelEditBtn"),
+  condTypeSelect: document.getElementById("condTypeSelect"),
+  condPatternInput: document.getElementById("condPatternInput"),
+  toggleWildcardBtn: document.getElementById("toggleWildcardBtn"),
+  channelSelect: document.getElementById("channelSelect"),
+  groupSelect: document.getElementById("groupSelect"),
+  smartMatchBadge: document.getElementById("smartMatchBadge"),
+  newGroupRow: document.getElementById("newGroupRow"),
+  newGroupInput: document.getElementById("newGroupInput"),
+  saveConditionBtn: document.getElementById("saveConditionBtn"),
+  saveConditionText: document.getElementById("saveConditionText"),
+
   failureCountBadge: document.getElementById("failureCountBadge"),
-  addCurrentHostBtn: document.getElementById("addCurrentHostBtn"),
+  batchAddFailuresBtn: document.getElementById("batchAddFailuresBtn"),
   clearBtn: document.getElementById("clearBtn"),
   failureList: document.getElementById("failureList"),
   emptyState: document.getElementById("emptyState"),
-  emptyAddCurrentBtn: document.getElementById("emptyAddCurrentBtn"),
-  emptyAddCurrentLabel: document.getElementById("emptyAddCurrentLabel"),
 
-  mergeToggle: document.getElementById("mergeToggle"),
-  strategyHint: document.getElementById("strategyHint"),
-  previewBlock: document.getElementById("previewBlock"),
-  previewCount: document.getElementById("previewCount"),
-  previewChips: document.getElementById("previewChips"),
-
-  groupSelect: document.getElementById("groupSelect"),
-  newGroupRow: document.getElementById("newGroupRow"),
-  newGroupInput: document.getElementById("newGroupInput"),
-  targetRow: document.getElementById("targetRow"),
-  targetSelect: document.getElementById("targetSelect"),
+  rulesSearchInput: document.getElementById("rulesSearchInput"),
+  rulesGroupFilter: document.getElementById("rulesGroupFilter"),
+  rulesListContainer: document.getElementById("rulesListContainer"),
 
   resultBanner: document.getElementById("resultBanner"),
   resultText: document.getElementById("resultText"),
   reloadTabBtn: document.getElementById("reloadTabBtn"),
-  submitBtn: document.getElementById("submitBtn"),
-  submitBtnText: document.getElementById("submitBtnText"),
 };
 
 function isIPv4(host) {
-  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!match) return false;
-  return (
-    Number(match[1]) <= 255 &&
-    Number(match[2]) <= 255 &&
-    Number(match[3]) <= 255 &&
-    Number(match[4]) <= 255
-  );
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  return Number(m[1]) <= 255 && Number(m[2]) <= 255 && Number(m[3]) <= 255 && Number(m[4]) <= 255;
 }
 
-function isIgnoredHost(rawHost) {
-  if (!rawHost) return true;
-  const host = rawHost.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
-  if (!host) return true;
-  if (
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".local") ||
-    host.endsWith(".internal")
-  ) {
-    return true;
+function normalizeHost(raw) {
+  if (!raw) return "";
+  let s = raw.trim().toLowerCase();
+  if (s.includes("://")) {
+    try {
+      s = new URL(s).hostname.toLowerCase();
+    } catch {
+      s = s.split("://")[1].split("/")[0];
+    }
   }
-  if (host.includes(":")) {
-    return (
-      host === "::1" ||
-      host === "::" ||
-      host.startsWith("fe80:") ||
-      host.startsWith("fc") ||
-      host.startsWith("fd")
-    );
+  s = s.replace(/^\*\./, "").replace(/^\./, "").replace(/\.$/, "");
+  if (s.includes(":") && !s.startsWith("[")) {
+    s = s.split(":")[0];
   }
-  if (isIPv4(host)) {
-    const [a, b] = host.split(".").map(Number);
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    return false;
-  }
-  return !host.includes(".");
+  return s;
 }
 
-function extractRegistrableDomain(host) {
-  const clean = host.toLowerCase().replace(/\.$/, "");
+function extractApexDomain(host) {
+  const clean = normalizeHost(host);
+  if (!clean || isIPv4(clean) || clean.includes(":")) return clean;
   const parts = clean.split(".").filter(Boolean);
-  if (parts.length <= 2) {
-    return clean;
-  }
+  if (parts.length <= 2) return clean;
   const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
   if (MULTI_PART_TLDS.has(lastTwo) && parts.length >= 3) {
     return `${parts[parts.length - 3]}.${lastTwo}`;
@@ -195,64 +132,16 @@ function extractRegistrableDomain(host) {
   return lastTwo;
 }
 
-function buildGeneratedRules() {
-  const rules = [];
-  const seen = new Set();
-
-  for (const item of state.items) {
-    if (!state.selectedHosts.has(item.host)) continue;
-    const host = item.host.toLowerCase().replace(/\.$/, "");
-    let rule;
-
-    if (isIPv4(host)) {
-      const cidr = `${host}/32`;
-      rule = {
-        rule_type: "ip_cidr",
-        pattern: cidr,
-        display: cidr,
-        badge: "IP",
-      };
-    } else if (state.mergeApex) {
-      const apex = extractRegistrableDomain(host);
-      rule = {
-        rule_type: "domain_suffix",
-        pattern: apex,
-        display: `*.${apex}`,
-        badge: "SUFFIX",
-      };
-    } else {
-      rule = {
-        rule_type: "domain_exact",
-        pattern: host,
-        display: host,
-        badge: "EXACT",
-      };
-    }
-
-    const key = `${rule.rule_type}:${rule.pattern}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      rules.push(rule);
-    }
-  }
-
-  return rules;
-}
-
 function formatErrorLabel(errCode) {
-  if (!errCode) return "请求失败";
-  if (ERROR_LABELS[errCode]) return ERROR_LABELS[errCode];
-  return errCode.replace(/^net::ERR_/, "").slice(0, 18);
+  if (!errCode) return "失败";
+  return ERROR_LABELS[errCode] || errCode.replace(/^net::ERR_/, "").slice(0, 14);
 }
 
-async function fetchJson(url, options = {}, timeoutMs = 2500) {
+async function fetchJson(url, options = {}, timeoutMs = 3000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const resp = await fetch(url, {
-      ...options,
-      signal: controller.signal,
-    });
+    const resp = await fetch(url, { ...options, signal: controller.signal });
     const text = await resp.text();
     let data = null;
     if (text) {
@@ -274,288 +163,699 @@ function setStatusPill(mode, text) {
   els.statusText.textContent = text;
 }
 
+function showResultBanner(kind, message, allowReload = false) {
+  els.resultBanner.classList.remove("hidden", "banner-ok", "banner-error");
+  els.resultBanner.classList.add(kind === "ok" ? "banner-ok" : "banner-error");
+  els.resultText.textContent = message;
+  els.reloadTabBtn.classList.toggle("hidden", !(allowReload && state.currentTabId !== null));
+}
+
 function hideResultBanner() {
   els.resultBanner.classList.add("hidden");
   els.resultBanner.classList.remove("banner-ok", "banner-error");
   els.reloadTabBtn.classList.add("hidden");
 }
 
-function showResultBanner(kind, message, allowReload = false) {
-  els.resultBanner.classList.remove("hidden", "banner-ok", "banner-error");
-  els.resultBanner.classList.add(kind === "ok" ? "banner-ok" : "banner-error");
-  els.resultText.textContent = message;
-  if (allowReload && state.currentTabId !== null) {
-    els.reloadTabBtn.classList.remove("hidden");
+function renderProxySwitch() {
+  els.proxyMasterToggle.checked = state.proxyEnabled;
+  els.proxySwitchCard.classList.toggle("is-enabled", state.proxyEnabled);
+  if (state.proxyEnabled) {
+    els.proxySwitchTitle.textContent = `浏览器代理已开启 · :${state.browserProxyPort}`;
+    els.proxySwitchSub.textContent = `通过客户端浏览器专属端口 127.0.0.1:${state.browserProxyPort} 智能分流`;
   } else {
-    els.reloadTabBtn.classList.add("hidden");
+    els.proxySwitchTitle.textContent = "浏览器代理已关闭（直连）";
+    els.proxySwitchSub.textContent = "当前浏览器直连，开启后将通过客户端浏览器专属端口代理";
   }
 }
 
-function renderGroupsAndTargets() {
-  const prevValue = els.groupSelect.value || state.lastGroupId;
+async function loadProxyState() {
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: "GET_PROXY_STATE" });
+    if (resp?.ok) {
+      state.proxyEnabled = Boolean(resp.enabled);
+      if (resp.port) state.browserProxyPort = Number(resp.port);
+    }
+  } catch {
+    // Ignore
+  }
+  renderProxySwitch();
+}
+
+async function toggleMasterProxy(enabled) {
+  const resp = await chrome.runtime.sendMessage({
+    type: "SET_PROXY_STATE",
+    enabled,
+    port: state.browserProxyPort,
+  });
+  if (resp?.ok) {
+    state.proxyEnabled = resp.enabled;
+    state.browserProxyPort = resp.port;
+    renderProxySwitch();
+    showResultBanner(
+      "ok",
+      enabled
+        ? `已开启浏览器代理（127.0.0.1:${resp.port}）`
+        : "已关闭浏览器代理，切换为浏览器直连",
+      true
+    );
+  } else {
+    els.proxyMasterToggle.checked = state.proxyEnabled;
+    showResultBanner("error", resp?.error || "切换浏览器代理状态失败", false);
+  }
+}
+
+function switchTab(tab) {
+  state.activeTab = tab;
+  const isEditor = tab === "editor";
+  els.tabEditorBtn.classList.toggle("is-active", isEditor);
+  els.tabEditorBtn.setAttribute("aria-selected", String(isEditor));
+  els.tabRulesBtn.classList.toggle("is-active", !isEditor);
+  els.tabRulesBtn.setAttribute("aria-selected", String(!isEditor));
+  els.tabEditorPanel.classList.toggle("hidden", !isEditor);
+  els.tabRulesPanel.classList.toggle("hidden", isEditor);
+  if (!isEditor) {
+    renderRulesList();
+  }
+}
+
+function renderChannelSelect(selectedValue = null) {
+  const prev = selectedValue !== null ? selectedValue : els.channelSelect.value;
+  els.channelSelect.innerHTML = "";
+
+  const enabledChannels = state.channels.filter((c) => c.enabled);
+  if (enabledChannels.length === 0) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "默认浏览器策略通道";
+    els.channelSelect.appendChild(opt);
+  } else {
+    for (const ch of enabledChannels) {
+      const opt = document.createElement("option");
+      opt.value = ch.id;
+      opt.textContent = `● ${ch.name}`;
+      els.channelSelect.appendChild(opt);
+    }
+  }
+
+  const directOpt = document.createElement("option");
+  directOpt.value = DIRECT_CHANNEL_VALUE;
+  directOpt.textContent = "○ 直接连接 (DIRECT)";
+  els.channelSelect.appendChild(directOpt);
+
+  if (prev && Array.from(els.channelSelect.options).some((o) => o.value === prev)) {
+    els.channelSelect.value = prev;
+  } else if (enabledChannels.length > 0) {
+    els.channelSelect.value = enabledChannels[0].id;
+  }
+}
+
+function renderGroupSelect(selectedValue = null) {
+  const prev = selectedValue !== null ? selectedValue : els.groupSelect.value;
   els.groupSelect.innerHTML = "";
 
   for (const g of state.groups) {
     const opt = document.createElement("option");
     opt.value = g.id;
-    const countLabel = typeof g.rule_count === "number" ? ` (${g.rule_count} 条)` : "";
-    const tag = g.is_preset ? " · 预设" : "";
-    opt.textContent = `${g.name}${countLabel}${tag}`;
+    const defaultTag = g.id === state.defaultGroupId ? " · 内置默认" : "";
+    opt.textContent = `${g.name} (${g.rules?.length || 0} 条)${defaultTag}`;
     els.groupSelect.appendChild(opt);
   }
 
   const newOpt = document.createElement("option");
   newOpt.value = NEW_GROUP_VALUE;
-  newOpt.textContent = "+ 新建分组...";
+  newOpt.textContent = "+ 新建浏览器分组...";
   els.groupSelect.appendChild(newOpt);
 
-  const hasPrev = state.groups.some((g) => g.id === prevValue);
-  if (hasPrev) {
-    els.groupSelect.value = prevValue;
-  } else if (state.groups.length > 0 && prevValue !== NEW_GROUP_VALUE) {
-    // Prefer an existing "浏览器扩展" custom group if present, else first group
-    const extGroup = state.groups.find(
-      (g) => !g.is_preset && g.name === "浏览器扩展"
-    );
-    els.groupSelect.value = extGroup ? extGroup.id : state.groups[0].id;
+  if (prev && (prev === NEW_GROUP_VALUE || state.groups.some((g) => g.id === prev))) {
+    els.groupSelect.value = prev;
   } else {
-    els.groupSelect.value = NEW_GROUP_VALUE;
+    els.groupSelect.value = state.defaultGroupId;
   }
 
-  updateNewGroupVisibility();
+  els.newGroupRow.classList.toggle("hidden", els.groupSelect.value !== NEW_GROUP_VALUE);
 
-  // Optional strategy channel / target port selector if bridge exposes `targets`
-  if (state.targets.length > 0) {
-    els.targetSelect.innerHTML = "";
-    const defaultOpt = document.createElement("option");
-    defaultOpt.value = "";
-    defaultOpt.textContent = "跟随分组默认通道";
-    els.targetSelect.appendChild(defaultOpt);
+  // Sync filter dropdown in Rules tab
+  const filterPrev = els.rulesGroupFilter.value;
+  els.rulesGroupFilter.innerHTML = '<option value="__all__">全部分组</option>';
+  for (const g of state.groups) {
+    const opt = document.createElement("option");
+    opt.value = g.id;
+    opt.textContent = `${g.name} (${g.rules?.length || 0})`;
+    els.rulesGroupFilter.appendChild(opt);
+  }
+  if (filterPrev && Array.from(els.rulesGroupFilter.options).some((o) => o.value === filterPrev)) {
+    els.rulesGroupFilter.value = filterPrev;
+  }
 
-    for (const t of state.targets) {
-      const opt = document.createElement("option");
-      opt.value = t.id || "";
-      const portInfo = t.port ? ` (:${t.port})` : "";
-      opt.textContent = `${t.name || t.id}${portInfo}`;
-      els.targetSelect.appendChild(opt);
+  const totalRules = state.groups.reduce((sum, g) => sum + (g.rules?.length || 0), 0);
+  els.totalRulesBadge.textContent = String(totalRules);
+}
+
+function updateSaveBtnState() {
+  const hasPattern = els.condPatternInput.value.trim().length > 0;
+  els.saveConditionBtn.disabled = !state.connected || !hasPattern || state.submitting;
+  if (state.submitting) {
+    els.saveConditionText.textContent = "保存中...";
+  } else if (state.editingRule) {
+    els.saveConditionText.textContent = "保存修改";
+  } else {
+    els.saveConditionText.textContent = "添加条件";
+  }
+}
+
+async function runSmartGroupMatch(rawHost) {
+  if (!state.connected || state.userTouchedGroup || state.editingRule) return;
+  const host = normalizeHost(rawHost);
+  if (!host) {
+    els.smartMatchBadge.classList.add("hidden");
+    return;
+  }
+  try {
+    const base = `http://127.0.0.1:${state.bridgePort}`;
+    const res = await fetchJson(`${base}/api/v1/browser/match-group`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ host }),
+    });
+    if (res.ok && res.data && res.data.group_id) {
+      if (state.groups.some((g) => g.id === res.data.group_id)) {
+        els.groupSelect.value = res.data.group_id;
+        els.newGroupRow.classList.add("hidden");
+      }
+      const tag =
+        res.data.matched_by === "default"
+          ? "默认分组"
+          : `智能匹配 · ${res.data.group_name}`;
+      els.smartMatchBadge.textContent = tag;
+      els.smartMatchBadge.title = res.data.reason || tag;
+      els.smartMatchBadge.classList.remove("hidden");
     }
-    els.targetRow.classList.remove("hidden");
+  } catch {
+    // Silent fallback
+  }
+}
+
+function scheduleSmartMatch(rawHost) {
+  if (state.matchTimer) clearTimeout(state.matchTimer);
+  state.matchTimer = setTimeout(() => {
+    void runSmartGroupMatch(rawHost);
+  }, 180);
+}
+
+function enterCreateMode(prefillHost = null) {
+  state.editingRule = null;
+  state.userTouchedGroup = false;
+  els.omegaFormTitle.textContent = "添加条件到浏览器专属通道";
+  els.cancelEditBtn.classList.add("hidden");
+
+  if (prefillHost) {
+    const clean = normalizeHost(prefillHost);
+    if (isIPv4(clean)) {
+      els.condTypeSelect.value = "ip_cidr";
+      els.condPatternInput.value = `${clean}/32`;
+    } else {
+      els.condTypeSelect.value = "domain_suffix";
+      els.condPatternInput.value = `*.${extractApexDomain(clean)}`;
+    }
+    void runSmartGroupMatch(clean);
+  }
+  updateSaveBtnState();
+}
+
+function enterEditMode(groupId, rule) {
+  state.editingRule = { groupId, ruleId: rule.id };
+  state.userTouchedGroup = true;
+  els.omegaFormTitle.textContent = "编辑浏览器通道规则";
+  els.cancelEditBtn.classList.remove("hidden");
+  els.smartMatchBadge.classList.add("hidden");
+
+  els.condTypeSelect.value = rule.rule_type || "domain_suffix";
+  els.condPatternInput.value =
+    rule.rule_type === "domain_suffix" && !rule.pattern.startsWith("*.")
+      ? `*.${rule.pattern}`
+      : rule.pattern;
+
+  if (rule.action === "direct") {
+    renderChannelSelect(DIRECT_CHANNEL_VALUE);
   } else {
-    els.targetRow.classList.add("hidden");
+    renderChannelSelect(rule.target_id || (state.channels[0]?.id ?? ""));
+  }
+
+  renderGroupSelect(groupId);
+  switchTab("editor");
+  updateSaveBtnState();
+  els.condPatternInput.focus();
+}
+
+function toggleWildcardMode() {
+  const raw = els.condPatternInput.value.trim();
+  const type = els.condTypeSelect.value;
+  const fallbackHost = state.currentTabHost || normalizeHost(raw);
+
+  if (type === "domain_suffix") {
+    els.condTypeSelect.value = "domain_exact";
+    els.condPatternInput.value = fallbackHost || normalizeHost(raw);
+  } else {
+    const base = normalizeHost(raw || fallbackHost);
+    if (base) {
+      els.condTypeSelect.value = "domain_suffix";
+      els.condPatternInput.value = `*.${extractApexDomain(base)}`;
+    }
+  }
+  updateSaveBtnState();
+  scheduleSmartMatch(els.condPatternInput.value);
+}
+
+async function handleSaveCondition() {
+  if (!state.connected || state.submitting) return;
+  const rawPattern = els.condPatternInput.value.trim();
+  if (!rawPattern) return;
+
+  const ruleType = els.condTypeSelect.value;
+  const channelVal = els.channelSelect.value;
+  const isDirect = channelVal === DIRECT_CHANNEL_VALUE;
+  const action = isDirect ? "direct" : "proxy";
+  const targetId = isDirect ? null : channelVal || null;
+  const groupVal = els.groupSelect.value;
+
+  state.submitting = true;
+  hideResultBanner();
+  updateSaveBtnState();
+
+  const base = `http://127.0.0.1:${state.bridgePort}`;
+  try {
+    if (state.editingRule) {
+      const { groupId, ruleId } = state.editingRule;
+      const body = {
+        pattern: rawPattern,
+        rule_type: ruleType,
+        action,
+        target_id: targetId,
+        new_group_id: groupVal !== NEW_GROUP_VALUE ? groupVal : groupId,
+      };
+      const res = await fetchJson(
+        `${base}/api/v1/browser/rules/${encodeURIComponent(groupId)}/${encodeURIComponent(ruleId)}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+        5000
+      );
+      if (!res.ok || !res.data?.ok) {
+        showResultBanner("error", res.data?.error || `更新失败 (HTTP ${res.status})`, false);
+        return;
+      }
+      showResultBanner("ok", `规则已更新（${res.data.group_name}）`, true);
+      enterCreateMode(null);
+      await refreshBrowserState();
+    } else {
+      const payload = {
+        target_id: targetId,
+        rules: [{ pattern: rawPattern, rule_type: ruleType, action, target_id: targetId }],
+      };
+      if (groupVal === NEW_GROUP_VALUE) {
+        payload.new_group_name = els.newGroupInput.value.trim() || "浏览器分组";
+      } else {
+        payload.group_id = groupVal || state.defaultGroupId;
+      }
+      const res = await fetchJson(
+        `${base}/api/v1/browser/rules`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        },
+        5000
+      );
+      if (!res.ok || !res.data?.ok) {
+        showResultBanner("error", res.data?.error || `添加失败 (HTTP ${res.status})`, false);
+        return;
+      }
+      const msg =
+        res.data.added > 0
+          ? `已添加到「${res.data.group_name}」并立即生效`
+          : `规则已存在于「${res.data.group_name}」（跳过重复）`;
+      showResultBanner("ok", msg, true);
+      await refreshBrowserState();
+    }
+  } catch {
+    showResultBanner("error", "无法连接本地客户端，请确认应用正在运行", false);
+  } finally {
+    state.submitting = false;
+    updateSaveBtnState();
   }
 }
 
-function updateNewGroupVisibility() {
-  const isNew = els.groupSelect.value === NEW_GROUP_VALUE;
-  els.newGroupRow.classList.toggle("hidden", !isNew);
-  if (isNew && !els.newGroupInput.value.trim() && state.currentTabHost) {
-    els.newGroupInput.placeholder = `例如：浏览器扩展 或 ${extractRegistrableDomain(state.currentTabHost)}`;
+async function handleBatchAddFailures() {
+  if (!state.connected || state.submitting || state.selectedFailures.size === 0) return;
+
+  const channelVal = els.channelSelect.value;
+  const isDirect = channelVal === DIRECT_CHANNEL_VALUE;
+  const action = isDirect ? "direct" : "proxy";
+  const targetId = isDirect ? null : channelVal || null;
+  const groupVal = els.groupSelect.value;
+
+  const seen = new Set();
+  const rules = [];
+  for (const host of state.selectedFailures) {
+    const clean = normalizeHost(host);
+    if (!clean) continue;
+    const rule = isIPv4(clean)
+      ? { pattern: `${clean}/32`, rule_type: "ip_cidr", action, target_id: targetId }
+      : { pattern: extractApexDomain(clean), rule_type: "domain_suffix", action, target_id: targetId };
+    const key = `${rule.rule_type}:${rule.pattern}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      rules.push(rule);
+    }
+  }
+  if (rules.length === 0) return;
+
+  const payload = { target_id: targetId, rules };
+  if (groupVal === NEW_GROUP_VALUE) {
+    payload.new_group_name = els.newGroupInput.value.trim() || "浏览器分组";
+  } else {
+    payload.group_id = groupVal || state.defaultGroupId;
+  }
+
+  state.submitting = true;
+  updateSaveBtnState();
+  try {
+    const base = `http://127.0.0.1:${state.bridgePort}`;
+    const res = await fetchJson(
+      `${base}/api/v1/browser/rules`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      5000
+    );
+    if (!res.ok || !res.data?.ok) {
+      showResultBanner("error", res.data?.error || "批量写入失败", false);
+      return;
+    }
+    showResultBanner(
+      "ok",
+      `已批量写入 ${res.data.added} 条，跳过重复 ${res.data.skipped_duplicates} 条（${res.data.group_name}）`,
+      true
+    );
+    await refreshBrowserState();
+  } catch {
+    showResultBanner("error", "连接本地客户端失败", false);
+  } finally {
+    state.submitting = false;
+    updateSaveBtnState();
   }
 }
 
-function canOfferCurrentHost() {
-  if (!state.currentTabHost) return false;
-  return !state.items.some((item) => item.host === state.currentTabHost);
+async function handleToggleRuleEnabled(groupId, ruleId, enabled) {
+  const base = `http://127.0.0.1:${state.bridgePort}`;
+  const res = await fetchJson(
+    `${base}/api/v1/browser/rules/${encodeURIComponent(groupId)}/${encodeURIComponent(ruleId)}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    },
+    4000
+  );
+  if (res.ok && res.data?.ok) {
+    await refreshBrowserState();
+  } else {
+    showResultBanner("error", res.data?.error || "更新规则状态失败", false);
+  }
+}
+
+async function handleDeleteRule(groupId, ruleId) {
+  const base = `http://127.0.0.1:${state.bridgePort}`;
+  const res = await fetchJson(
+    `${base}/api/v1/browser/rules/${encodeURIComponent(groupId)}/${encodeURIComponent(ruleId)}`,
+    { method: "DELETE" },
+    4000
+  );
+  if (res.ok && res.data?.ok) {
+    showResultBanner("ok", "规则已从浏览器专属通道删除", false);
+    await refreshBrowserState();
+  } else {
+    showResultBanner("error", res.data?.error || "删除规则失败", false);
+  }
 }
 
 function renderFailureList() {
-  const count = state.items.length;
+  const count = state.failures.length;
   els.failureCountBadge.textContent = String(count);
   els.failureCountBadge.classList.toggle("has-items", count > 0);
-
-  const showAddCurrent = canOfferCurrentHost();
-  els.addCurrentHostBtn.classList.toggle("hidden", !(count > 0 && showAddCurrent));
   els.clearBtn.classList.toggle("hidden", count === 0);
+  els.batchAddFailuresBtn.classList.toggle("hidden", state.selectedFailures.size === 0 || !state.connected);
 
   els.failureList.innerHTML = "";
-
   if (count === 0) {
     els.failureList.classList.add("hidden");
     els.emptyState.classList.remove("hidden");
-    if (showAddCurrent) {
-      els.emptyAddCurrentBtn.classList.remove("hidden");
-      els.emptyAddCurrentLabel.textContent = `加入当前域名 (${state.currentTabHost})`;
-    } else {
-      els.emptyAddCurrentBtn.classList.add("hidden");
-    }
-  } else {
-    els.failureList.classList.remove("hidden");
-    els.emptyState.classList.add("hidden");
-
-    for (const item of state.items) {
-      const checked = state.selectedHosts.has(item.host);
-      const row = document.createElement("label");
-      row.className = `failure-item${checked ? " is-selected" : ""}`;
-
-      const cb = document.createElement("input");
-      cb.type = "checkbox";
-      cb.className = "failure-checkbox";
-      cb.checked = checked;
-      cb.addEventListener("change", () => {
-        if (cb.checked) {
-          state.selectedHosts.add(item.host);
-        } else {
-          state.selectedHosts.delete(item.host);
-        }
-        row.classList.toggle("is-selected", cb.checked);
-        renderPreviewAndSubmit();
-      });
-
-      const hostSpan = document.createElement("span");
-      hostSpan.className = "failure-host";
-      hostSpan.textContent = item.host;
-      hostSpan.title = item.sampleUrl || item.host;
-
-      const meta = document.createElement("span");
-      meta.className = "failure-meta";
-
-      const errTag = document.createElement("span");
-      errTag.className = `error-tag${item.manual ? " tag-manual" : ""}`;
-      errTag.textContent = formatErrorLabel(item.error);
-      errTag.title = item.manual ? "手动加入的当前标签页域名" : item.error;
-      meta.appendChild(errTag);
-
-      if (!item.manual) {
-        const cnt = document.createElement("span");
-        cnt.className = "fail-count";
-        cnt.textContent = `×${item.count}`;
-        meta.appendChild(cnt);
-      }
-
-      row.appendChild(cb);
-      row.appendChild(hostSpan);
-      row.appendChild(meta);
-      els.failureList.appendChild(row);
-    }
+    return;
   }
 
-  renderPreviewAndSubmit();
+  els.failureList.classList.remove("hidden");
+  els.emptyState.classList.add("hidden");
+
+  for (const item of state.failures) {
+    const row = document.createElement("div");
+    row.className = `failure-item${state.selectedFailures.has(item.host) ? " is-selected" : ""}`;
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.className = "failure-checkbox";
+    cb.checked = state.selectedFailures.has(item.host);
+    cb.addEventListener("change", () => {
+      if (cb.checked) state.selectedFailures.add(item.host);
+      else state.selectedFailures.delete(item.host);
+      row.classList.toggle("is-selected", cb.checked);
+      els.batchAddFailuresBtn.classList.toggle(
+        "hidden",
+        state.selectedFailures.size === 0 || !state.connected
+      );
+    });
+
+    const hostSpan = document.createElement("span");
+    hostSpan.className = "failure-host";
+    hostSpan.textContent = item.host;
+    hostSpan.title = item.sampleUrl || item.host;
+
+    const errTag = document.createElement("span");
+    errTag.className = "error-tag";
+    errTag.textContent = formatErrorLabel(item.error);
+
+    const pickBtn = document.createElement("button");
+    pickBtn.type = "button";
+    pickBtn.className = "failure-pick-btn";
+    pickBtn.textContent = "填入编辑";
+    pickBtn.addEventListener("click", () => {
+      enterCreateMode(item.host);
+      els.condPatternInput.focus();
+    });
+
+    row.appendChild(cb);
+    row.appendChild(hostSpan);
+    row.appendChild(errTag);
+    row.appendChild(pickBtn);
+    els.failureList.appendChild(row);
+  }
 }
 
-function renderPreviewAndSubmit() {
-  const rules = buildGeneratedRules();
+function renderRulesList() {
+  const query = els.rulesSearchInput.value.trim().toLowerCase();
+  const groupFilter = els.rulesGroupFilter.value;
+  els.rulesListContainer.innerHTML = "";
 
-  els.strategyHint.textContent = state.mergeApex
-    ? "自动提取主域名后缀，覆盖关联子域"
-    : "按失败请求的精确主机名生成规则";
+  const groupsToShow = state.groups.filter(
+    (g) => groupFilter === "__all__" || g.id === groupFilter
+  );
 
-  if (rules.length > 0) {
-    els.previewBlock.classList.remove("hidden");
-    els.previewCount.textContent = `${rules.length} 条`;
-    els.previewChips.innerHTML = "";
+  let renderedCount = 0;
 
-    for (const rule of rules) {
-      const chip = document.createElement("span");
-      chip.className = "rule-chip";
-      chip.title = `${rule.rule_type}: ${rule.pattern}`;
+  for (const grp of groupsToShow) {
+    const matchedRules = (grp.rules || []).filter((r) => {
+      if (!query) return true;
+      return (
+        r.pattern.toLowerCase().includes(query) ||
+        grp.name.toLowerCase().includes(query)
+      );
+    });
 
-      const pat = document.createElement("span");
-      pat.className = "rule-chip-pattern";
-      pat.textContent = rule.display;
+    if (matchedRules.length === 0 && query) continue;
 
-      const badge = document.createElement("span");
-      badge.className = "rule-chip-type";
-      badge.textContent = rule.badge;
+    const block = document.createElement("div");
+    block.className = "rule-group-block";
 
-      chip.appendChild(pat);
-      chip.appendChild(badge);
-      els.previewChips.appendChild(chip);
+    const header = document.createElement("div");
+    header.className = "rule-group-header";
+    const title = document.createElement("span");
+    title.textContent =
+      grp.id === state.defaultGroupId ? `${grp.name}（内置默认）` : grp.name;
+    const cnt = document.createElement("span");
+    cnt.textContent = `${matchedRules.length} 条`;
+    header.appendChild(title);
+    header.appendChild(cnt);
+    block.appendChild(header);
+
+    if (matchedRules.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state-compact";
+      empty.textContent = "暂无规则";
+      block.appendChild(empty);
+    } else {
+      for (const rule of matchedRules) {
+        renderedCount += 1;
+        const row = document.createElement("div");
+        row.className = `rule-row${rule.enabled ? "" : " is-disabled"}`;
+
+        const left = document.createElement("div");
+        left.className = "rule-row-left";
+
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = Boolean(rule.enabled);
+        cb.title = "启用/禁用规则";
+        cb.addEventListener("change", () => {
+          void handleToggleRuleEnabled(grp.id, rule.id, cb.checked);
+        });
+
+        const pat = document.createElement("span");
+        pat.className = "rule-pattern-text";
+        pat.textContent =
+          rule.rule_type === "domain_suffix" ? `*.${rule.pattern}` : rule.pattern;
+        pat.title = `${rule.rule_type}: ${rule.pattern}`;
+
+        left.appendChild(cb);
+        left.appendChild(pat);
+
+        const targetTag = document.createElement("span");
+        targetTag.className = "rule-target-tag";
+        if (rule.action === "direct") {
+          targetTag.textContent = "DIRECT";
+        } else {
+          const ch = state.channels.find((c) => c.id === rule.target_id);
+          targetTag.textContent = ch ? ch.name : "默认策略";
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "rule-row-actions";
+
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "mini-icon-btn";
+        editBtn.title = "编辑规则";
+        editBtn.innerHTML =
+          '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>';
+        editBtn.addEventListener("click", () => enterEditMode(grp.id, rule));
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "mini-icon-btn danger";
+        delBtn.title = "删除规则";
+        delBtn.innerHTML =
+          '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14H6L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>';
+        delBtn.addEventListener("click", () => void handleDeleteRule(grp.id, rule.id));
+
+        actions.appendChild(editBtn);
+        actions.appendChild(delBtn);
+
+        row.appendChild(left);
+        row.appendChild(targetTag);
+        row.appendChild(actions);
+        block.appendChild(row);
+      }
     }
-  } else {
-    els.previewBlock.classList.add("hidden");
-    els.previewChips.innerHTML = "";
+
+    els.rulesListContainer.appendChild(block);
   }
 
-  const canSubmit = state.connected && !state.submitting && rules.length > 0;
-  els.submitBtn.disabled = !canSubmit;
+  if (renderedCount === 0 && query) {
+    els.rulesListContainer.innerHTML =
+      '<div class="empty-state-compact">未找到匹配的浏览器通道规则</div>';
+  }
+}
 
-  if (state.submitting) {
-    els.submitBtnText.textContent = "正在写入客户端...";
-  } else if (rules.length > 0) {
-    els.submitBtnText.textContent = `写入客户端并生效 (${rules.length} 条)`;
-  } else {
-    els.submitBtnText.textContent = "写入客户端并生效";
+async function refreshBrowserState() {
+  const base = `http://127.0.0.1:${state.bridgePort}`;
+  const brRes = await fetchJson(`${base}/api/v1/browser/state`, {}, 2500);
+  if (brRes.ok && brRes.data) {
+    state.browserProxyPort = Number(brRes.data.browser_proxy_port) || DEFAULT_BROWSER_PROXY_PORT;
+    state.defaultGroupId = brRes.data.default_group_id || DEFAULT_GROUP_ID;
+    state.channels = Array.isArray(brRes.data.channels) ? brRes.data.channels : [];
+    state.groups = Array.isArray(brRes.data.groups) ? brRes.data.groups : [];
+
+    els.browserPortTag.textContent = `专属 :${state.browserProxyPort}`;
+    els.browserPortTag.classList.remove("hidden");
+
+    // If proxy is currently enabled and port changed on client, sync chrome.proxy automatically
+    if (state.proxyEnabled) {
+      void chrome.runtime.sendMessage({
+        type: "SET_PROXY_STATE",
+        enabled: true,
+        port: state.browserProxyPort,
+      });
+    }
+    renderProxySwitch();
+    renderChannelSelect();
+    renderGroupSelect();
+    if (state.activeTab === "rules") {
+      renderRulesList();
+    }
   }
 }
 
 async function connectClient() {
   setStatusPill("status-checking", "检测中...");
-  els.proxyModeTag.classList.add("hidden");
   els.offlineBanner.classList.add("hidden");
 
-  const base = `http://127.0.0.1:${state.port}`;
+  const base = `http://127.0.0.1:${state.bridgePort}`;
   try {
     const healthRes = await fetchJson(`${base}/api/v1/health`, {}, 2200);
     if (!healthRes.ok || !healthRes.data || healthRes.data.status !== "ok") {
       throw new Error("Health check failed");
     }
-
     state.connected = true;
-    state.health = healthRes.data;
-    const appName = healthRes.data.app || "Mei PAC";
-    setStatusPill("status-ok", `已连接 ${appName}`);
-
-    const modeLabel = PROXY_MODE_LABELS[healthRes.data.proxy_mode];
-    if (modeLabel) {
-      els.proxyModeTag.textContent = modeLabel;
-      els.proxyModeTag.classList.remove("hidden");
+    setStatusPill("status-ok", `已连接 ${healthRes.data.app || "MeiRoute"}`);
+    await refreshBrowserState();
+    if (els.condPatternInput.value.trim()) {
+      void runSmartGroupMatch(els.condPatternInput.value);
     }
-
-    const groupsRes = await fetchJson(`${base}/api/v1/groups`, {}, 2500);
-    if (groupsRes.ok && groupsRes.data) {
-      if (Array.isArray(groupsRes.data)) {
-        state.groups = groupsRes.data;
-        state.targets = [];
-      } else {
-        state.groups = Array.isArray(groupsRes.data.groups)
-          ? groupsRes.data.groups
-          : [];
-        state.targets = Array.isArray(groupsRes.data.targets)
-          ? groupsRes.data.targets
-          : [];
-      }
-    } else {
-      state.groups = [];
-      state.targets = [];
-    }
-
-    renderGroupsAndTargets();
   } catch {
     state.connected = false;
-    state.health = null;
+    state.channels = [];
     state.groups = [];
-    state.targets = [];
     setStatusPill("status-offline", "未连接客户端");
     els.offlineBanner.classList.remove("hidden");
-    renderGroupsAndTargets();
+    els.browserPortTag.classList.add("hidden");
+    renderChannelSelect();
+    renderGroupSelect();
   }
 
-  renderPreviewAndSubmit();
+  renderFailureList();
+  updateSaveBtnState();
 }
 
 async function loadActiveTabAndFailures() {
   try {
     const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
     const tab = tabs?.[0];
-    if (!tab || typeof tab.id !== "number") {
-      renderFailureList();
-      return;
-    }
-
+    if (!tab || typeof tab.id !== "number") return;
     state.currentTabId = tab.id;
-    state.currentTabHost = null;
 
     if (tab.url) {
       try {
         const parsed = new URL(tab.url);
         if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-          const h = parsed.hostname.toLowerCase();
-          if (!isIgnoredHost(h)) {
+          const h = normalizeHost(parsed.hostname);
+          if (h && h !== "localhost" && h !== "127.0.0.1") {
             state.currentTabHost = h;
           }
         }
       } catch {
-        // Non-standard URL
+        // Ignore
       }
     }
 
@@ -563,204 +863,96 @@ async function loadActiveTabAndFailures() {
       type: "GET_TAB_FAILURES",
       tabId: tab.id,
     });
-
     const failures = Array.isArray(resp?.failures) ? resp.failures : [];
-    state.items = failures.map((f) => ({
-      host: f.host,
-      error: f.error || "UNKNOWN",
-      count: Number(f.count) || 1,
-      lastSeen: Number(f.lastSeen) || Date.now(),
-      sampleUrl: f.sampleUrl || "",
-      manual: false,
-    }));
+    state.failures = failures;
+    state.selectedFailures = new Set(failures.map((f) => f.host));
 
-    state.selectedHosts = new Set(state.items.map((i) => i.host));
+    // Pre-fill SwitchyOmega condition editor with first failed host or current tab host
+    const initialHost = failures[0]?.host || state.currentTabHost;
+    if (initialHost && !els.condPatternInput.value.trim()) {
+      enterCreateMode(initialHost);
+    }
   } catch {
-    state.items = [];
-    state.selectedHosts = new Set();
+    state.failures = [];
+    state.selectedFailures = new Set();
   }
-
   renderFailureList();
-}
-
-function addCurrentHostToList() {
-  if (!canOfferCurrentHost()) return;
-  const host = state.currentTabHost;
-  state.items.unshift({
-    host,
-    error: "MANUAL_CURRENT_HOST",
-    count: 1,
-    lastSeen: Date.now(),
-    sampleUrl: "",
-    manual: true,
-  });
-  state.selectedHosts.add(host);
-  hideResultBanner();
-  renderFailureList();
-}
-
-async function handleClearFailures() {
-  if (state.currentTabId !== null) {
-    try {
-      await chrome.runtime.sendMessage({
-        type: "CLEAR_TAB_FAILURES",
-        tabId: state.currentTabId,
-      });
-    } catch {
-      // Ignore background messaging error
-    }
-  }
-  state.items = [];
-  state.selectedHosts.clear();
-  hideResultBanner();
-  renderFailureList();
-}
-
-async function handleSubmit() {
-  const rules = buildGeneratedRules();
-  if (!state.connected || rules.length === 0 || state.submitting) {
-    return;
-  }
-
-  const selectedGroup = els.groupSelect.value;
-  const payload = {
-    rules: rules.map((r) => ({
-      pattern: r.pattern,
-      rule_type: r.rule_type,
-      action: "proxy",
-    })),
-  };
-
-  if (selectedGroup === NEW_GROUP_VALUE) {
-    const customName = els.newGroupInput.value.trim();
-    payload.new_group_name = customName || "浏览器扩展";
-  } else if (selectedGroup) {
-    payload.group_id = selectedGroup;
-  }
-
-  if (state.targets.length > 0 && els.targetSelect.value) {
-    payload.target_id = els.targetSelect.value;
-  }
-
-  state.submitting = true;
-  hideResultBanner();
-  renderPreviewAndSubmit();
-
-  try {
-    const base = `http://127.0.0.1:${state.port}`;
-    const res = await fetchJson(
-      `${base}/api/v1/rules/batch-add`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      },
-      6000
-    );
-
-    if (!res.ok || !res.data || res.data.ok === false) {
-      const errMsg = res.data?.error || `写入失败 (HTTP ${res.status})`;
-      showResultBanner("error", errMsg, false);
-      return;
-    }
-
-    const added = Number(res.data.added) || 0;
-    const skipped = Number(res.data.skipped_duplicates) || 0;
-    const groupName = res.data.group_name || "";
-    const resolvedGroupId = res.data.group_id || "";
-
-    if (resolvedGroupId) {
-      state.lastGroupId = resolvedGroupId;
-      await chrome.storage.local.set({
-        [STORAGE_KEYS.LAST_GROUP]: resolvedGroupId,
-      });
-    }
-
-    const summary = groupName
-      ? `已写入 ${added} 条，去重跳过 ${skipped} 条（${groupName}）`
-      : `已写入 ${added} 条，去重跳过 ${skipped} 条`;
-    showResultBanner("ok", summary, true);
-
-    // Refresh groups list to reflect new counts / newly created group
-    await connectClient();
-    if (resolvedGroupId && state.groups.some((g) => g.id === resolvedGroupId)) {
-      els.groupSelect.value = resolvedGroupId;
-      updateNewGroupVisibility();
-    }
-  } catch (err) {
-    const msg =
-      err?.name === "AbortError"
-        ? "连接本地客户端超时，请确认应用正在运行"
-        : "无法连接到本地客户端，请检查 PAC 服务状态";
-    showResultBanner("error", msg, false);
-  } finally {
-    state.submitting = false;
-    renderPreviewAndSubmit();
-  }
 }
 
 function bindEvents() {
-  els.portToggleBtn.addEventListener("click", () => {
-    const willOpen = els.portPanel.classList.contains("hidden");
-    els.portPanel.classList.toggle("hidden", !willOpen);
-    els.portToggleBtn.setAttribute("aria-expanded", String(willOpen));
-    if (willOpen) {
-      els.portInput.focus();
-      els.portInput.select();
-    }
+  els.proxyMasterToggle.addEventListener("change", () => {
+    void toggleMasterProxy(els.proxyMasterToggle.checked);
   });
 
-  const applyPort = async () => {
+  els.tabEditorBtn.addEventListener("click", () => switchTab("editor"));
+  els.tabRulesBtn.addEventListener("click", () => switchTab("rules"));
+
+  els.portToggleBtn.addEventListener("click", () => {
+    const open = els.portPanel.classList.contains("hidden");
+    els.portPanel.classList.toggle("hidden", !open);
+    els.portToggleBtn.setAttribute("aria-expanded", String(open));
+  });
+
+  const applyBridgePort = async () => {
     const parsed = Number.parseInt(els.portInput.value, 10);
     if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 65535) {
-      els.portInput.value = String(state.port);
+      els.portInput.value = String(state.bridgePort);
       return;
     }
-    state.port = parsed;
-    await chrome.storage.local.set({ [STORAGE_KEYS.PORT]: parsed });
+    state.bridgePort = parsed;
+    await chrome.storage.local.set({ [STORAGE_KEYS.BRIDGE_PORT]: parsed });
     hideResultBanner();
     await connectClient();
   };
 
-  els.portSaveBtn.addEventListener("click", () => {
-    void applyPort();
-  });
-
+  els.portSaveBtn.addEventListener("click", () => void applyBridgePort());
   els.portInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      void applyPort();
+      void applyBridgePort();
     }
   });
 
-  els.addCurrentHostBtn.addEventListener("click", addCurrentHostToList);
-  els.emptyAddCurrentBtn.addEventListener("click", addCurrentHostToList);
-  els.clearBtn.addEventListener("click", () => {
-    void handleClearFailures();
+  els.toggleWildcardBtn.addEventListener("click", toggleWildcardMode);
+  els.cancelEditBtn.addEventListener("click", () => enterCreateMode(state.currentTabHost));
+
+  els.condPatternInput.addEventListener("input", () => {
+    updateSaveBtnState();
+    scheduleSmartMatch(els.condPatternInput.value);
   });
 
-  els.mergeToggle.addEventListener("change", () => {
-    state.mergeApex = els.mergeToggle.checked;
-    void chrome.storage.local.set({
-      [STORAGE_KEYS.MERGE_APEX]: state.mergeApex,
-    });
-    renderPreviewAndSubmit();
+  els.condPatternInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void handleSaveCondition();
+    }
   });
 
   els.groupSelect.addEventListener("change", () => {
-    const val = els.groupSelect.value;
-    updateNewGroupVisibility();
-    if (val && val !== NEW_GROUP_VALUE) {
-      state.lastGroupId = val;
-      void chrome.storage.local.set({ [STORAGE_KEYS.LAST_GROUP]: val });
-    } else if (val === NEW_GROUP_VALUE) {
-      els.newGroupInput.focus();
-    }
+    state.userTouchedGroup = true;
+    els.smartMatchBadge.classList.add("hidden");
+    const isNew = els.groupSelect.value === NEW_GROUP_VALUE;
+    els.newGroupRow.classList.toggle("hidden", !isNew);
+    if (isNew) els.newGroupInput.focus();
   });
 
-  els.submitBtn.addEventListener("click", () => {
-    void handleSubmit();
+  els.saveConditionBtn.addEventListener("click", () => void handleSaveCondition());
+  els.batchAddFailuresBtn.addEventListener("click", () => void handleBatchAddFailures());
+
+  els.clearBtn.addEventListener("click", async () => {
+    if (state.currentTabId !== null) {
+      await chrome.runtime.sendMessage({
+        type: "CLEAR_TAB_FAILURES",
+        tabId: state.currentTabId,
+      });
+    }
+    state.failures = [];
+    state.selectedFailures.clear();
+    renderFailureList();
   });
+
+  els.rulesSearchInput.addEventListener("input", renderRulesList);
+  els.rulesGroupFilter.addEventListener("change", renderRulesList);
 
   els.reloadTabBtn.addEventListener("click", () => {
     if (state.currentTabId !== null) {
@@ -772,34 +964,19 @@ function bindEvents() {
 
 async function init() {
   bindEvents();
-
   try {
-    const saved = await chrome.storage.local.get([
-      STORAGE_KEYS.PORT,
-      STORAGE_KEYS.LAST_GROUP,
-      STORAGE_KEYS.MERGE_APEX,
-    ]);
-    if (
-      Number.isInteger(saved[STORAGE_KEYS.PORT]) &&
-      saved[STORAGE_KEYS.PORT] >= 1024 &&
-      saved[STORAGE_KEYS.PORT] <= 65535
-    ) {
-      state.port = saved[STORAGE_KEYS.PORT];
-    }
-    if (typeof saved[STORAGE_KEYS.LAST_GROUP] === "string") {
-      state.lastGroupId = saved[STORAGE_KEYS.LAST_GROUP];
-    }
-    if (typeof saved[STORAGE_KEYS.MERGE_APEX] === "boolean") {
-      state.mergeApex = saved[STORAGE_KEYS.MERGE_APEX];
+    const saved = await chrome.storage.local.get([STORAGE_KEYS.BRIDGE_PORT]);
+    if (Number.isInteger(saved[STORAGE_KEYS.BRIDGE_PORT])) {
+      state.bridgePort = saved[STORAGE_KEYS.BRIDGE_PORT];
     }
   } catch {
-    // Use defaults
+    // Use default
   }
+  els.portInput.value = String(state.bridgePort);
 
-  els.portInput.value = String(state.port);
-  els.mergeToggle.checked = state.mergeApex;
-
-  await Promise.all([loadActiveTabAndFailures(), connectClient()]);
+  await loadProxyState();
+  await loadActiveTabAndFailures();
+  await connectClient();
 }
 
 void init();

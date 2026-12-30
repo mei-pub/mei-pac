@@ -173,6 +173,10 @@ export default function TrayWindowApp() {
     void api.hideTrayPopover();
   };
 
+  const handleContentHeightChange = useCallback((height: number) => {
+    void api.resizeTrayPopover(height);
+  }, []);
+
   if (!snapshot) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-[var(--bg-elevated)] text-xs text-[var(--text-muted)]">
@@ -185,6 +189,7 @@ export default function TrayWindowApp() {
     <TrayPopover
       open
       standalone
+      onContentHeightChange={handleContentHeightChange}
       onClose={handleClose}
       onOpenConsole={handleOpenConsole}
       onSafeQuit={handleSafeQuit}

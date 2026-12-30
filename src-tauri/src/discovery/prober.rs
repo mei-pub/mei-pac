@@ -104,18 +104,161 @@ fn map_io_error_to_status(err: &std::io::Error) -> ProbeStatus {
     }
 }
 
-async fn probe_direct(host: &str, port: u16, timeout: Duration) -> (bool, ProbeStatus, Option<u32>) {
+/// Builds a minimal RFC 5246/8446 TLS ClientHello with SNI extension (for non-IP hosts)
+/// to verify whether direct TLS handshake is reset or blackholed without decrypting any traffic.
+pub fn build_tls_client_hello(sni_host: &str) -> Vec<u8> {
+    let mut extensions = Vec::new();
+
+    // SNI extension (0x0000) only for valid hostnames, not raw IP literals
+    let clean_host = sni_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    if !clean_host.is_empty() && clean_host.parse::<IpAddr>().is_err() {
+        let host_bytes = clean_host.as_bytes();
+        let list_len = (host_bytes.len() + 3) as u16;
+        let ext_len = list_len + 2;
+        extensions.extend_from_slice(&[0x00, 0x00]); // server_name
+        extensions.extend_from_slice(&ext_len.to_be_bytes());
+        extensions.extend_from_slice(&list_len.to_be_bytes());
+        extensions.push(0x00); // host_name
+        extensions.extend_from_slice(&(host_bytes.len() as u16).to_be_bytes());
+        extensions.extend_from_slice(host_bytes);
+    }
+
+    // supported_versions (0x002b): TLS 1.3 + TLS 1.2
+    extensions.extend_from_slice(&[0x00, 0x2b, 0x00, 0x05, 0x04, 0x03, 0x04, 0x03, 0x03]);
+    // supported_groups (0x000a): x25519, secp256r1
+    extensions.extend_from_slice(&[0x00, 0x0a, 0x00, 0x06, 0x00, 0x04, 0x00, 0x1d, 0x00, 0x17]);
+    // signature_algorithms (0x000d)
+    extensions.extend_from_slice(&[
+        0x00, 0x0d, 0x00, 0x08, 0x00, 0x06, 0x04, 0x03, 0x08, 0x04, 0x04, 0x01,
+    ]);
+
+    let mut body = Vec::with_capacity(96 + extensions.len());
+    body.extend_from_slice(&[0x03, 0x03]); // ClientHello legacy_version = TLS 1.2
+    body.extend_from_slice(&[0x55; 32]); // Random (32 bytes)
+    body.push(0x00); // session_id_len = 0
+    // Cipher suites (4 common TLS 1.3 + TLS 1.2 suites)
+    body.extend_from_slice(&[
+        0x00, 0x08, 0x13, 0x01, 0x13, 0x02, 0xc0, 0x2f, 0xc0, 0x2b,
+    ]);
+    body.extend_from_slice(&[0x01, 0x00]); // compression_methods: null
+    body.extend_from_slice(&(extensions.len() as u16).to_be_bytes());
+    body.extend_from_slice(&extensions);
+
+    let body_len = body.len();
+    let mut handshake = Vec::with_capacity(4 + body_len);
+    handshake.push(0x01); // HandshakeType::ClientHello
+    handshake.push(((body_len >> 16) & 0xff) as u8);
+    handshake.push(((body_len >> 8) & 0xff) as u8);
+    handshake.push((body_len & 0xff) as u8);
+    handshake.extend_from_slice(&body);
+
+    let mut record = Vec::with_capacity(5 + handshake.len());
+    record.push(0x16); // ContentType::Handshake
+    record.extend_from_slice(&[0x03, 0x01]); // TLS 1.0 record layer for max compatibility
+    record.extend_from_slice(&(handshake.len() as u16).to_be_bytes());
+    record.extend_from_slice(&handshake);
+    record
+}
+
+pub async fn probe_direct(
+    host: &str,
+    port: u16,
+    is_https: bool,
+    timeout: Duration,
+) -> (bool, ProbeStatus, Option<u32>, Option<String>) {
     let dial = format_dial_target(host, port);
     let started = Instant::now();
-    match tokio::time::timeout(timeout, TcpStream::connect(&dial)).await {
-        Ok(Ok(_stream)) => (
+    let mut stream = match tokio::time::timeout(timeout, TcpStream::connect(&dial)).await {
+        Ok(Ok(s)) => s,
+        Ok(Err(err)) => {
+            let st = map_io_error_to_status(&err);
+            let note = match st {
+                ProbeStatus::DnsError => Some("直连 DNS 解析失败".to_string()),
+                ProbeStatus::Timeout => Some("直连 TCP 超时".to_string()),
+                _ => Some("直连 TCP 被重置/拒绝".to_string()),
+            };
+            return (false, st, None, note);
+        }
+        Err(_) => return (false, ProbeStatus::Timeout, None, Some("直连 TCP 超时".to_string())),
+    };
+
+    // For HTTPS / port 443, verify TLS ClientHello + ServerHello to catch SNI resets/blackholes
+    if is_https || port == 443 {
+        let hello = build_tls_client_hello(host);
+        let remaining = timeout.saturating_sub(started.elapsed()).max(Duration::from_millis(350));
+        let tls_check = async {
+            stream.write_all(&hello).await?;
+            let mut hdr = [0u8; 5];
+            let n = stream.read(&mut hdr).await?;
+            if n >= 2 && (hdr[0] == 0x16 || hdr[0] == 0x15) && hdr[1] == 0x03 {
+                Ok::<bool, std::io::Error>(true)
+            } else {
+                Ok::<bool, std::io::Error>(false)
+            }
+        };
+
+        match tokio::time::timeout(remaining, tls_check).await {
+            Ok(Ok(true)) => (
+                true,
+                ProbeStatus::Reachable,
+                Some(started.elapsed().as_millis().min(u32::MAX as u128) as u32),
+                None,
+            ),
+            Ok(Ok(false)) => (
+                false,
+                ProbeStatus::TlsError,
+                None,
+                Some("直连 TLS SNI 握手异常/被中断".to_string()),
+            ),
+            Ok(Err(err)) => {
+                let st = map_io_error_to_status(&err);
+                let effective = if st == ProbeStatus::Reset {
+                    ProbeStatus::TlsError
+                } else {
+                    st
+                };
+                (
+                    false,
+                    effective,
+                    None,
+                    Some("直连 TLS SNI 握手被重置".to_string()),
+                )
+            }
+            Err(_) => (
+                false,
+                ProbeStatus::Timeout,
+                None,
+                Some("直连 TLS 握手超时".to_string()),
+            ),
+        }
+    } else {
+        (
             true,
             ProbeStatus::Reachable,
             Some(started.elapsed().as_millis().min(u32::MAX as u128) as u32),
-        ),
-        Ok(Err(err)) => (false, map_io_error_to_status(&err), None),
-        Err(_) => (false, ProbeStatus::Timeout, None),
+            None,
+        )
     }
+}
+
+pub async fn probe_single_target(
+    host: &str,
+    port: u16,
+    is_https: bool,
+    proxy_addr: SocketAddr,
+    timeout: Duration,
+) -> (
+    (bool, ProbeStatus, Option<u32>, Option<String>),
+    (bool, ProbeStatus, Option<u32>),
+) {
+    tokio::join!(
+        probe_direct(host, port, is_https, timeout),
+        probe_via_http_connect_proxy(proxy_addr, host, port, timeout),
+    )
 }
 
 async fn probe_via_http_connect_proxy(
@@ -212,6 +355,13 @@ pub async fn probe_candidates_with_timeout(
                 port: conn.port,
                 is_https: conn.is_https,
                 process_name: conn.process_name.clone(),
+                pid: conn.pid,
+                src_port: conn.src_port,
+                parent_process: conn.parent_process.clone(),
+                protocol: conn.protocol.clone(),
+                source: conn.source.clone(),
+                resolved_ip: conn.resolved_ip.clone(),
+                note: conn.note.clone(),
                 hit_count: conn.hit_count,
                 direct_failed: conn.direct_failed,
                 first_seen_ms: conn.first_seen_ms,
@@ -227,6 +377,9 @@ pub async fn probe_candidates_with_timeout(
         if mode == DiscoveryMode::Incremental && already_in_rules {
             continue;
         }
+        if mode == DiscoveryMode::Prune && !already_in_rules {
+            continue;
+        }
         targets.push((conn, already_in_rules));
     }
 
@@ -239,12 +392,15 @@ pub async fn probe_candidates_with_timeout(
         join_set.spawn(async move {
             let _permit = sem_clone.acquire_owned().await.ok();
             let (direct_res, proxy_res) = tokio::join!(
-                probe_direct(&conn.host, conn.port, timeout),
+                probe_direct(&conn.host, conn.port, conn.is_https, timeout),
                 probe_via_http_connect_proxy(proxy_addr, &conn.host, conn.port, timeout),
             );
-            let (direct_ok, direct_status, direct_latency_ms) = direct_res;
+            let (direct_ok, direct_status, direct_latency_ms, _note) = direct_res;
             let (proxy_ok, proxy_status, proxy_latency_ms) = proxy_res;
-            let recommended = !direct_ok && proxy_ok;
+            let recommended = match mode {
+                DiscoveryMode::Prune => direct_ok,
+                DiscoveryMode::Incremental | DiscoveryMode::FullDirect => !direct_ok && proxy_ok,
+            };
 
             ProbeSuggestion {
                 host: conn.host,
@@ -409,6 +565,13 @@ mod tests {
                 port: closed_port,
                 is_https: true,
                 process_name: Some("curl".to_string()),
+                pid: None,
+                src_port: None,
+                parent_process: None,
+                protocol: "HTTPS".to_string(),
+                source: "observer".to_string(),
+                resolved_ip: None,
+                note: None,
                 hit_count: 3,
                 direct_failed: true,
                 first_seen_ms: 1000,
@@ -419,6 +582,13 @@ mod tests {
                 port: 443,
                 is_https: true,
                 process_name: Some("browser".to_string()),
+                pid: None,
+                src_port: None,
+                parent_process: None,
+                protocol: "HTTPS".to_string(),
+                source: "observer".to_string(),
+                resolved_ip: None,
+                note: None,
                 hit_count: 5,
                 direct_failed: true,
                 first_seen_ms: 1000,
@@ -502,5 +672,25 @@ mod tests {
             .expect("should respect multi-part suffix co.uk");
         assert_eq!(uk.suggested_pattern, "*.service.co.uk");
         assert_eq!(uk.matched_domains, vec!["a.service.co.uk", "b.service.co.uk"]);
+    }
+
+    #[tokio::test]
+    async fn test_probe_direct_detects_tls_sni_reset_as_failed() {
+        // Simulate a GFW SNI reset: accept TCP connection, read ClientHello, then immediately drop/close!
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = sock.read(&mut buf).await;
+                drop(sock);
+            }
+        });
+
+        let (ok, status, _latency, note) =
+            probe_direct("127.0.0.1", port, true, Duration::from_millis(800)).await;
+        assert!(!ok, "TLS reset/EOF must not be marked direct_ok");
+        assert_eq!(status, ProbeStatus::TlsError);
+        assert!(note.is_some());
     }
 }

@@ -487,6 +487,17 @@ export default function App() {
     }
   };
 
+  const handlePruneDiscoveryRules = async (domains: string[]) => {
+    try {
+      const next = await api.pruneDiscoveryRules(domains);
+      setSnapshot(next);
+      setProbeResult(null);
+      notify("success", `已将 ${domains.length} 个主机从代理规则中移出/禁用并回归直连`);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
   // MeiRoute handlers
   const handleSaveChannels = async (channels: StrategyChannel[]) => {
     try {
@@ -597,6 +608,27 @@ export default function App() {
       const status = await api.getMihomoStatus();
       setMihomoStatus(status);
       notify("info", status.running ? "内核运行状态正常" : "内核当前未运行");
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSaveBrowserGroups = async (groups: AppGroup[]) => {
+    try {
+      const next = await api.saveBrowserGroups(groups);
+      setSnapshot(next);
+      notify("success", "浏览器专属规则已更新并热重载");
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCloneMainToBrowser = async () => {
+    try {
+      const next = await api.cloneMainChannelsToBrowser();
+      setSnapshot(next);
+      await refreshCoreData();
+      notify("success", "已将主路由端口策略复制到浏览器专属端口");
     } catch (err) {
       notify("error", err instanceof Error ? err.message : String(err));
     }
@@ -801,7 +833,7 @@ export default function App() {
           {/* Independent Scrolling Main Content */}
           <main
             className={`min-h-0 flex-1 ${
-              activePage === "rules" || activePage === "logs"
+              activePage === "rules" || activePage === "logs" || activePage === "discovery"
                 ? "overflow-hidden p-4"
                 : "overflow-y-auto p-4 md:p-5"
             }`}
@@ -849,6 +881,7 @@ export default function App() {
                 onStartDiscovery={handleStartDiscovery}
                 onStopAndProbe={handleStopAndProbe}
                 onApplySuggestions={handleApplyDiscovery}
+                onPruneRules={handlePruneDiscoveryRules}
               />
             )}
 
@@ -865,6 +898,7 @@ export default function App() {
                 onChangeTab={setChannelsTab}
                 settings={snapshot.state.settings}
                 channels={snapshot.state.strategy_channels}
+                browserGroups={snapshot.state.browser_groups ?? []}
                 channelStatuses={channelStatuses}
                 subscriptions={subscriptions}
                 nodes={nodes}
@@ -872,6 +906,8 @@ export default function App() {
                 checkingExitIps={checkingExitIps}
                 onCheckExitIps={handleCheckExitIps}
                 onSaveChannels={handleSaveChannels}
+                onSaveBrowserGroups={handleSaveBrowserGroups}
+                onCloneMainToBrowser={handleCloneMainToBrowser}
                 onSaveSettings={handleSaveSettings}
                 onEvaluateChannels={handleEvaluateChannels}
                 onNotify={notify}

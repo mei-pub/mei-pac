@@ -123,6 +123,12 @@ pub struct ActiveConnectionInfo {
     pub upload: u64,
     pub download: u64,
     pub start: String,
+    #[serde(default)]
+    pub process: String,
+    #[serde(default)]
+    pub dst_ip: String,
+    #[serde(default)]
+    pub src_port: u16,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +161,12 @@ struct RawConnectionMetadata {
     destination_ip: String,
     #[serde(rename = "destinationPort", default)]
     destination_port: String,
+    #[serde(rename = "sourcePort", default)]
+    source_port: String,
+    #[serde(default)]
+    process: String,
+    #[serde(rename = "processPath", default)]
+    process_path: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -506,7 +518,24 @@ impl MihomoController {
                     host: String::new(),
                     destination_ip: String::new(),
                     destination_port: String::new(),
+                    source_port: String::new(),
+                    process: String::new(),
+                    process_path: String::new(),
                 });
+                let dst_ip = meta.destination_ip.clone();
+                let src_port = meta.source_port.parse::<u16>().unwrap_or(0);
+                let proc_name = if !meta.process.trim().is_empty() {
+                    meta.process.trim().to_string()
+                } else if !meta.process_path.trim().is_empty() {
+                    meta.process_path
+                        .trim()
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or("")
+                        .to_string()
+                } else {
+                    String::new()
+                };
                 let host = if !meta.host.trim().is_empty() {
                     meta.host
                 } else {
@@ -529,6 +558,9 @@ impl MihomoController {
                     upload: c.upload,
                     download: c.download,
                     start: c.start,
+                    process: proc_name,
+                    dst_ip,
+                    src_port,
                 }
             })
             .collect();

@@ -368,7 +368,7 @@ export function ExtensionGuidePage({
                   <span>
                     选择刚才打开的{" "}
                     <code className="rounded bg-[var(--bg-muted)] px-1 py-0.5 font-mono text-[11px] text-[var(--text-primary)]">
-                      browser-extension
+                      MeiSmartHelper（macOS 位于「文稿」目录，浏览器可直接选取）
                     </code>{" "}
                     文件夹即可完成安装
                   </span>

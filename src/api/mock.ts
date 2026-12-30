@@ -9,6 +9,7 @@ import type {
   DiscoveryMode,
   DiscoveryProbeResult,
   DiscoveryStatus,
+  DiscoveryTelemetrySnapshot,
   ExtensionGuideInfo,
   ExternalPortConfig,
   LogEntry,
@@ -57,6 +58,8 @@ let mockState: PersistedState = {
     pac_listen_policy: { type: "loopback_only" },
     main_proxy_port: 17890,
     main_proxy_listen_policy: { type: "loopback_only" },
+    browser_proxy_port: 17895,
+    browser_proxy_listen_policy: { type: "loopback_only" },
     autostart: false,
     silent_start: false,
     theme: "system",
@@ -78,6 +81,8 @@ let mockState: PersistedState = {
     tun_dns_hijack: true,
     ipv6_enabled: false,
     delay_test_url: "https://www.gstatic.com/generate_204",
+    tray_quick_actions: ["discovery_incremental", "copy_browser_port", "copy_pac_url"],
+    auto_adapt_network_change: true,
   },
   preset_overlay: { groups: {} },
   custom_groups: [
@@ -106,6 +111,26 @@ let mockState: PersistedState = {
           enabled: true,
           source: "manual",
           note: "国内镜像例外直连",
+        },
+      ],
+    },
+  ],
+  browser_groups: [
+    {
+      id: "browser_default",
+      name: "浏览器默认",
+      category: "browser",
+      enabled: true,
+      is_preset: false,
+      target_id: null,
+      rules: [
+        {
+          id: "br-r-1",
+          rule_type: "domain_suffix",
+          pattern: "github.com",
+          action: "proxy",
+          enabled: true,
+          source: "manual",
         },
       ],
     },
@@ -1087,6 +1112,66 @@ export const mockBackend = {
     return currentDiscoveryStatus();
   },
 
+  async getDiscoveryTelemetry(): Promise<DiscoveryTelemetrySnapshot> {
+    const st = currentDiscoveryStatus();
+    const now = Date.now();
+    return {
+      active: st.active,
+      mode: st.mode,
+      target_app: st.target_app ?? null,
+      observer_port: st.observer_port ?? null,
+      remaining_secs: st.remaining_secs,
+      timeout_secs: st.timeout_secs,
+      source_counts: st.active
+        ? { observer: 2, mihomo: 1, socket: 1 }
+        : { observer: 0, mihomo: 0, socket: 0 },
+      events: st.active
+        ? [
+            {
+              id: "daily-cloudcode-pa.googleapis.com:443",
+              timestamp_ms: now - 400,
+              source: "socket",
+              process_name: "Antigravity",
+              parent_process: "Gemini",
+              pid: 4821,
+              host: "daily-cloudcode-pa.googleapis.com",
+              resolved_ip: "142.250.190.46",
+              port: 443,
+              protocol: "HTTPS",
+              phase: "done",
+              direct_status: "tls_error",
+              direct_latency_ms: null,
+              proxy_status: "reachable",
+              proxy_latency_ms: 142,
+              hit_count: 4,
+              matched_target_app: true,
+              note: "直连 TLS SNI 握手被重置 · 子进程归属自 Gemini",
+            },
+            {
+              id: "generativelanguage.googleapis.com:443",
+              timestamp_ms: now - 900,
+              source: "mihomo",
+              process_name: "Gemini",
+              parent_process: null,
+              pid: 4800,
+              host: "generativelanguage.googleapis.com",
+              resolved_ip: "142.250.199.10",
+              port: 443,
+              protocol: "HTTPS",
+              phase: "done",
+              direct_status: "timeout",
+              direct_latency_ms: null,
+              proxy_status: "reachable",
+              proxy_latency_ms: 118,
+              hit_count: 6,
+              matched_target_app: true,
+              note: "直连 TLS 握手超时",
+            },
+          ]
+        : [],
+    };
+  },
+
   async applyDiscoverySuggestions(
     groupId: string,
     newGroupName: string | null,
@@ -1122,6 +1207,18 @@ export const mockBackend = {
       mockState.custom_groups = append(mockState.custom_groups);
     }
 
+    mockPacRevision += 1;
+    return buildSnapshot();
+  },
+
+  async pruneDiscoveryRules(domains: string[]): Promise<AppStateSnapshot> {
+    const targets = new Set(domains.map((d) => d.trim().replace(/^\*\./, "").toLowerCase()));
+    mockState.custom_groups = mockState.custom_groups.map((g) => ({
+      ...g,
+      rules: g.rules.filter(
+        (r) => !targets.has(r.pattern.trim().replace(/^\*\./, "").toLowerCase()),
+      ),
+    }));
     mockPacRevision += 1;
     return buildSnapshot();
   },
@@ -1255,6 +1352,24 @@ export const mockBackend = {
 
   async getUnifiedNodes(): Promise<UnifiedNodeInfo[]> {
     return structuredClone(mockNodes);
+  },
+
+  async saveBrowserGroups(groups: AppGroup[]): Promise<AppStateSnapshot> {
+    mockState.browser_groups = groups;
+    return buildSnapshot();
+  },
+
+  async cloneMainChannelsToBrowser(): Promise<AppStateSnapshot> {
+    const main = mockState.strategy_channels.filter((c) => c.channel_kind.type === "main_port");
+    for (const ch of main) {
+      mockState.strategy_channels.push({
+        ...structuredClone(ch),
+        id: nextId("ch-br"),
+        name: `${ch.name} (浏览器)`,
+        channel_kind: { type: "browser_port" },
+      });
+    }
+    return buildSnapshot();
   },
 
   async saveStrategyChannels(channels: StrategyChannel[]): Promise<AppStateSnapshot> {
@@ -1615,12 +1730,12 @@ export const mockBackend = {
       bridge_url: `http://127.0.0.1:${port}/api/v1`,
       bridge_port: port,
       bridge_online: true,
-      extension_dir: "/Users/demo/Library/Application Support/com.mei.pac/browser-extension",
+      extension_dir: "/Users/demo/Documents/MeiSmartHelper",
       exists: true,
     };
   },
 
   async openExtensionFolder(): Promise<string> {
-    return "/Users/demo/Library/Application Support/com.mei.pac/browser-extension";
+    return "/Users/demo/Documents/MeiSmartHelper";
   },
 };

@@ -13,6 +13,10 @@ fn default_main_proxy_port() -> u16 {
     17890
 }
 
+fn default_browser_proxy_port() -> u16 {
+    17895
+}
+
 fn default_theme() -> String {
     "system".to_string()
 }
@@ -59,6 +63,14 @@ pub fn default_tun_stack() -> String {
 
 pub fn default_delay_test_url() -> String {
     "https://www.gstatic.com/generate_204".to_string()
+}
+
+pub fn default_tray_quick_actions() -> Vec<String> {
+    vec![
+        "discovery_incremental".to_string(),
+        "copy_browser_port".to_string(),
+        "copy_pac_url".to_string(),
+    ]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -125,6 +137,7 @@ pub struct NodeRef {
 pub enum ChannelKind {
     #[default]
     MainPort,
+    BrowserPort,
     StandalonePort {
         port: u16,
         #[serde(default)]
@@ -181,6 +194,10 @@ pub struct AppSettings {
     pub main_proxy_port: u16,
     #[serde(default)]
     pub main_proxy_listen_policy: ListenPolicy,
+    #[serde(default = "default_browser_proxy_port")]
+    pub browser_proxy_port: u16,
+    #[serde(default)]
+    pub browser_proxy_listen_policy: ListenPolicy,
     #[serde(default)]
     pub autostart: bool,
     #[serde(default)]
@@ -207,6 +224,10 @@ pub struct AppSettings {
     pub ipv6_enabled: bool,
     #[serde(default = "default_delay_test_url")]
     pub delay_test_url: String,
+    #[serde(default = "default_tray_quick_actions")]
+    pub tray_quick_actions: Vec<String>,
+    #[serde(default = "default_true")]
+    pub auto_adapt_network_change: bool,
 }
 
 impl Default for AppSettings {
@@ -216,6 +237,8 @@ impl Default for AppSettings {
             pac_listen_policy: ListenPolicy::LoopbackOnly,
             main_proxy_port: default_main_proxy_port(),
             main_proxy_listen_policy: ListenPolicy::LoopbackOnly,
+            browser_proxy_port: default_browser_proxy_port(),
+            browser_proxy_listen_policy: ListenPolicy::LoopbackOnly,
             autostart: false,
             silent_start: false,
             theme: default_theme(),
@@ -229,6 +252,8 @@ impl Default for AppSettings {
             tun_dns_hijack: true,
             ipv6_enabled: false,
             delay_test_url: default_delay_test_url(),
+            tray_quick_actions: default_tray_quick_actions(),
+            auto_adapt_network_change: true,
         }
     }
 }

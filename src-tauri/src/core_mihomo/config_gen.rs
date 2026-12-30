@@ -30,6 +30,8 @@ impl fmt::Display for ConfigGenError {
 
 impl std::error::Error for ConfigGenError {}
 
+pub const BROWSER_LISTENER_NAME: &str = "browser_port";
+
 pub fn channel_group_name(channel_id: &str) -> String {
     format!("ch_{channel_id}")
 }
@@ -65,9 +67,26 @@ fn provider_subscription_id(namespaced_key: &str) -> Option<&str> {
 fn normalize_domain(pattern: &str) -> String {
     pattern
         .trim()
+        .trim_start_matches("*.")
         .trim_start_matches('.')
         .trim_end_matches('.')
         .to_ascii_lowercase()
+}
+
+fn extract_host_from_url_pattern(pattern: &str) -> Option<String> {
+    let trimmed = pattern.trim();
+    let without_scheme = if let Some((_, rest)) = trimmed.split_once("://") {
+        rest
+    } else {
+        trimmed
+    };
+    let authority = without_scheme.split('/').next()?.trim();
+    let host_only = authority.split(':').next()?.trim();
+    if host_only.is_empty() || host_only == "*" {
+        None
+    } else {
+        Some(host_only.to_ascii_lowercase())
+    }
 }
 
 fn parse_ip_cidr(pattern: &str) -> Option<IpNet> {
@@ -107,12 +126,26 @@ fn push_unique(bucket: &mut Vec<String>, seen: &mut HashSet<String>, rule: Strin
     }
 }
 
+fn format_browser_and_rule(inner_clause: &str, target: &str) -> String {
+    format!("AND,((IN-NAME,{BROWSER_LISTENER_NAME}),({inner_clause})),{target}")
+}
+
+fn format_browser_ip_cidr_rule(net: IpNet, target: &str) -> String {
+    match net {
+        IpNet::V4(_) => format_browser_and_rule(&format!("IP-CIDR,{net},no-resolve"), target),
+        IpNet::V6(_) => format_browser_and_rule(&format!("IP-CIDR6,{net},no-resolve"), target),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MihomoExtraOptions {
     pub tun_enabled: bool,
     pub tun_stack: String,
     pub tun_dns_hijack: bool,
     pub ipv6_enabled: bool,
+    pub browser_port: Option<u16>,
+    pub browser_listen: ListenPolicy,
+    pub browser_groups: Vec<AppGroup>,
 }
 
 impl Default for MihomoExtraOptions {
@@ -122,6 +155,9 @@ impl Default for MihomoExtraOptions {
             tun_stack: "mixed".to_string(),
             tun_dns_hijack: true,
             ipv6_enabled: false,
+            browser_port: None,
+            browser_listen: ListenPolicy::LoopbackOnly,
+            browser_groups: Vec::new(),
         }
     }
 }
@@ -174,6 +210,15 @@ pub fn generate_mihomo_config_with_options(
         return Err(ConfigGenError::DuplicatePort(controller_port));
     }
 
+    if let Some(browser_port) = opts.browser_port {
+        if browser_port == 0 {
+            return Err(ConfigGenError::InvalidPort(0));
+        }
+        if !used_ports.insert(browser_port) {
+            return Err(ConfigGenError::DuplicatePort(browser_port));
+        }
+    }
+
     let enabled_channels: Vec<&StrategyChannel> = channels.iter().filter(|c| c.enabled).collect();
     for ch in &enabled_channels {
         if let ChannelKind::StandalonePort { port, .. } = &ch.channel_kind {
@@ -198,6 +243,7 @@ pub fn generate_mihomo_config_with_options(
     );
     root.insert("mode".to_string(), json!("rule"));
     root.insert("log-level".to_string(), json!("info"));
+    root.insert("find-process-mode".to_string(), json!("always"));
     root.insert("ipv6".to_string(), json!(opts.ipv6_enabled));
     // Security red line: external-controller MUST ALWAYS bind loopback 127.0.0.1.
     root.insert(
@@ -313,14 +359,173 @@ pub fn generate_mihomo_config_with_options(
 
     root.insert("proxy-groups".to_string(), Value::Array(proxy_groups));
 
+    if let Some(browser_port) = opts.browser_port {
+        listeners.push(json!({
+            "name": BROWSER_LISTENER_NAME,
+            "type": "mixed",
+            "port": browser_port,
+            "listen": opts.browser_listen.bind_ip().to_string(),
+        }));
+    }
+
     if !listeners.is_empty() {
         root.insert("listeners".to_string(), Value::Array(listeners));
+    }
+
+    let enabled_browser_channel_ids: HashSet<&str> = enabled_channels
+        .iter()
+        .filter(|ch| matches!(ch.channel_kind, ChannelKind::BrowserPort))
+        .map(|ch| ch.id.as_str())
+        .collect();
+
+    let browser_default_target = enabled_channels
+        .iter()
+        .find(|ch| matches!(ch.channel_kind, ChannelKind::BrowserPort))
+        .map(|ch| channel_group_name(&ch.id))
+        .unwrap_or_else(|| "DIRECT".to_string());
+
+    let mut browser_rules: Vec<String> = Vec::new();
+    if opts.browser_port.is_some() {
+        let mut b_direct: Vec<String> = Vec::new();
+        let mut b_exact: Vec<String> = Vec::new();
+        let mut b_suffix: Vec<String> = Vec::new();
+        let mut b_ip: Vec<String> = Vec::new();
+        let mut b_seen: HashSet<String> = HashSet::new();
+
+        for group in opts.browser_groups.iter().filter(|g| g.enabled) {
+            for rule in group.rules.iter().filter(|r| r.enabled) {
+                let target: String = match rule.action {
+                    RuleAction::Direct => "DIRECT".to_string(),
+                    RuleAction::Proxy => {
+                        let candidate = rule.target_id.as_deref().or(group.target_id.as_deref());
+                        match candidate {
+                            Some(tid) if enabled_browser_channel_ids.contains(tid) => {
+                                channel_group_name(tid)
+                            }
+                            _ => browser_default_target.clone(),
+                        }
+                    }
+                };
+
+                match (rule.action, rule.rule_type) {
+                    (RuleAction::Direct, RuleType::DomainExact) => {
+                        let dom = normalize_domain(&rule.pattern);
+                        if !dom.is_empty() {
+                            push_unique(
+                                &mut b_direct,
+                                &mut b_seen,
+                                format_browser_and_rule(&format!("DOMAIN,{dom}"), "DIRECT"),
+                            );
+                        }
+                    }
+                    (RuleAction::Direct, RuleType::DomainSuffix) => {
+                        let dom = normalize_domain(&rule.pattern);
+                        if !dom.is_empty() {
+                            push_unique(
+                                &mut b_direct,
+                                &mut b_seen,
+                                format_browser_and_rule(&format!("DOMAIN-SUFFIX,{dom}"), "DIRECT"),
+                            );
+                        }
+                    }
+                    (RuleAction::Direct, RuleType::IpCidr) => {
+                        if let Some(net) = parse_ip_cidr(&rule.pattern) {
+                            push_unique(
+                                &mut b_direct,
+                                &mut b_seen,
+                                format_browser_ip_cidr_rule(net, "DIRECT"),
+                            );
+                        }
+                    }
+                    (RuleAction::Proxy, RuleType::DomainExact) => {
+                        let dom = normalize_domain(&rule.pattern);
+                        if !dom.is_empty() {
+                            push_unique(
+                                &mut b_exact,
+                                &mut b_seen,
+                                format_browser_and_rule(&format!("DOMAIN,{dom}"), &target),
+                            );
+                        }
+                    }
+                    (RuleAction::Proxy, RuleType::DomainSuffix) => {
+                        let dom = normalize_domain(&rule.pattern);
+                        if !dom.is_empty() {
+                            push_unique(
+                                &mut b_suffix,
+                                &mut b_seen,
+                                format_browser_and_rule(&format!("DOMAIN-SUFFIX,{dom}"), &target),
+                            );
+                        }
+                    }
+                    (RuleAction::Proxy, RuleType::IpCidr) => {
+                        if let Some(net) = parse_ip_cidr(&rule.pattern) {
+                            push_unique(
+                                &mut b_ip,
+                                &mut b_seen,
+                                format_browser_ip_cidr_rule(net, &target),
+                            );
+                        }
+                    }
+                    (_, RuleType::UrlPattern) => {
+                        // Extract host from URL pattern if possible for L4 browser port routing
+                        if let Some(host_pat) = extract_host_from_url_pattern(&rule.pattern) {
+                            if let Some(suffix) = host_pat.strip_prefix("*.") {
+                                let dom = normalize_domain(suffix);
+                                if !dom.is_empty() {
+                                    let bucket = if rule.action == RuleAction::Direct {
+                                        &mut b_direct
+                                    } else {
+                                        &mut b_suffix
+                                    };
+                                    push_unique(
+                                        bucket,
+                                        &mut b_seen,
+                                        format_browser_and_rule(
+                                            &format!("DOMAIN-SUFFIX,{dom}"),
+                                            &target,
+                                        ),
+                                    );
+                                }
+                            } else {
+                                let dom = normalize_domain(&host_pat);
+                                if !dom.is_empty() {
+                                    let bucket = if rule.action == RuleAction::Direct {
+                                        &mut b_direct
+                                    } else {
+                                        &mut b_exact
+                                    };
+                                    push_unique(
+                                        bucket,
+                                        &mut b_seen,
+                                        format_browser_and_rule(
+                                            &format!("DOMAIN,{dom}"),
+                                            &target,
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        browser_rules.extend(b_direct);
+        browser_rules.extend(b_exact);
+        browser_rules.extend(b_suffix);
+        browser_rules.extend(b_ip);
+        // Whitelist-first fallback for browser dedicated port: unmatched browser traffic goes DIRECT
+        browser_rules.push(format!("IN-NAME,{BROWSER_LISTENER_NAME},DIRECT"));
     }
 
     let default_target = enabled_channels
         .iter()
         .find(|ch| matches!(ch.channel_kind, ChannelKind::MainPort))
-        .or_else(|| enabled_channels.first())
+        .or_else(|| {
+            enabled_channels
+                .iter()
+                .find(|ch| !matches!(ch.channel_kind, ChannelKind::BrowserPort))
+        })
         .map(|ch| channel_group_name(&ch.id))
         .unwrap_or_else(|| "DIRECT".to_string());
 
@@ -410,12 +615,14 @@ pub fn generate_mihomo_config_with_options(
     }
 
     let mut rules: Vec<String> = Vec::with_capacity(
-        direct_rules.len()
+        browser_rules.len()
+            + direct_rules.len()
             + exact_proxy_rules.len()
             + suffix_proxy_rules.len()
             + ip_proxy_rules.len()
             + 1,
     );
+    rules.extend(browser_rules);
     rules.extend(direct_rules);
     rules.extend(exact_proxy_rules);
     rules.extend(suffix_proxy_rules);
@@ -872,6 +1079,7 @@ mod tests {
             tun_stack: "gvisor".to_string(),
             tun_dns_hijack: true,
             ipv6_enabled: true,
+            ..Default::default()
         };
         let yaml_str = generate_mihomo_config_with_options(
             &pool,
@@ -900,5 +1108,158 @@ mod tests {
         assert_eq!(hijack, vec!["any:53"]);
         assert_eq!(parsed["dns"]["enable"].as_bool(), Some(true));
         assert_eq!(parsed["dns"]["enhanced-mode"].as_str(), Some("fake-ip"));
+    }
+
+    #[test]
+    fn test_config_gen_browser_port_multi_strategy_and_isolation() {
+        let pool = sample_pool();
+        let channels = vec![
+            StrategyChannel {
+                id: "main_fast".to_string(),
+                name: "Main Fast".to_string(),
+                enabled: true,
+                channel_kind: ChannelKind::MainPort,
+                strategy: ChannelStrategy::Fastest {
+                    tolerance_ms: 80,
+                    interval_secs: 300,
+                },
+                subscription_ids: vec![],
+                keyword_filter: None,
+            },
+            StrategyChannel {
+                id: "br_daily".to_string(),
+                name: "Browser Daily".to_string(),
+                enabled: true,
+                channel_kind: ChannelKind::BrowserPort,
+                strategy: ChannelStrategy::Fastest {
+                    tolerance_ms: 50,
+                    interval_secs: 300,
+                },
+                subscription_ids: vec![],
+                keyword_filter: None,
+            },
+            StrategyChannel {
+                id: "br_ai".to_string(),
+                name: "Browser AI".to_string(),
+                enabled: true,
+                channel_kind: ChannelKind::BrowserPort,
+                strategy: ChannelStrategy::Fixed {
+                    node_ref: NodeRef {
+                        subscription_id: "a".to_string(),
+                        node_name: "US 01".to_string(),
+                    },
+                    block_on_missing: true,
+                    fallback_node: None,
+                },
+                subscription_ids: vec!["a".to_string()],
+                keyword_filter: Some("US".to_string()),
+            },
+        ];
+
+        let browser_groups = vec![AppGroup {
+            id: "browser_default".to_string(),
+            name: "浏览器默认".to_string(),
+            category: "browser".to_string(),
+            icon: None,
+            enabled: true,
+            is_preset: false,
+            target_id: None,
+            rules: vec![
+                RuleItem {
+                    id: "br_r1".to_string(),
+                    rule_type: RuleType::DomainSuffix,
+                    pattern: "*.github.com".to_string(),
+                    action: RuleAction::Proxy,
+                    enabled: true,
+                    target_id: None,
+                    source: RuleSource::Manual,
+                    note: None,
+                },
+                RuleItem {
+                    id: "br_r2".to_string(),
+                    rule_type: RuleType::DomainSuffix,
+                    pattern: "openai.com".to_string(),
+                    action: RuleAction::Proxy,
+                    enabled: true,
+                    target_id: Some("br_ai".to_string()),
+                    source: RuleSource::Manual,
+                    note: None,
+                },
+                RuleItem {
+                    id: "br_r3".to_string(),
+                    rule_type: RuleType::DomainExact,
+                    pattern: "cn.github.com".to_string(),
+                    action: RuleAction::Direct,
+                    enabled: true,
+                    target_id: None,
+                    source: RuleSource::Manual,
+                    note: None,
+                },
+            ],
+        }];
+
+        let opts = MihomoExtraOptions {
+            browser_port: Some(17895),
+            browser_listen: ListenPolicy::LoopbackOnly,
+            browser_groups,
+            ..Default::default()
+        };
+
+        let yaml_str = generate_mihomo_config_with_options(
+            &pool,
+            &channels,
+            &[],
+            17890,
+            ListenPolicy::LoopbackOnly,
+            19090,
+            "secret-browser",
+            &opts,
+        )
+        .expect("should generate browser port config");
+
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml_str).unwrap();
+        let listeners = parsed["listeners"].as_sequence().unwrap();
+        assert_eq!(listeners.len(), 1);
+        assert_eq!(listeners[0]["name"].as_str(), Some("browser_port"));
+        assert_eq!(listeners[0]["port"].as_u64(), Some(17895));
+        assert!(
+            listeners[0].get("proxy").is_none(),
+            "browser_port listener must route through rules, not hard-bind a single proxy"
+        );
+
+        let rules: Vec<&str> = parsed["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(
+            rules,
+            vec![
+                "AND,((IN-NAME,browser_port),(DOMAIN,cn.github.com)),DIRECT",
+                "AND,((IN-NAME,browser_port),(DOMAIN-SUFFIX,github.com)),ch_br_daily",
+                "AND,((IN-NAME,browser_port),(DOMAIN-SUFFIX,openai.com)),ch_br_ai",
+                "IN-NAME,browser_port,DIRECT",
+                "MATCH,ch_main_fast",
+            ]
+        );
+
+        // Port collision check
+        let collide_opts = MihomoExtraOptions {
+            browser_port: Some(17890),
+            ..Default::default()
+        };
+        let err = generate_mihomo_config_with_options(
+            &pool,
+            &channels,
+            &[],
+            17890,
+            ListenPolicy::LoopbackOnly,
+            19090,
+            "secret-browser",
+            &collide_opts,
+        )
+        .expect_err("browser port colliding with main port must fail");
+        assert_eq!(err, ConfigGenError::DuplicatePort(17890));
     }
 }

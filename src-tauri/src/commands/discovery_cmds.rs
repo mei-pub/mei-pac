@@ -1,12 +1,14 @@
 use crate::discovery::{
     list_running_apps as query_running_apps, probe_candidates, suggest_wildcard_merges,
-    DiscoverySession, DiscoverySessionConfig,
+    DiscoverySession, DiscoverySessionConfig, DiscoveryTelemetrySnapshot,
 };
 use crate::model::DiscoveryMode;
 use crate::state::{AppState, AppStateSnapshot, DiscoveryProbeResult, DiscoveryStatus};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::State;
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+
+const RADAR_WINDOW_LABEL: &str = "discovery-radar";
 
 #[tauri::command]
 pub fn list_running_apps() -> Vec<String> {
@@ -44,6 +46,14 @@ pub async fn start_discovery(
 
     let mut cfg = DiscoverySessionConfig::new(mode, Duration::from_secs(timeout));
     cfg.target_app = target_app.clone();
+    cfg.proxy_addr = Some(state.active_proxy_addr());
+    if mode == DiscoveryMode::Prune {
+        cfg.seed_conns = state.build_prune_seed_conns(target_app.as_deref());
+    }
+    #[cfg(feature = "core-mihomo")]
+    {
+        cfg.extra_poller = Some(state.inner().build_mihomo_discovery_poller());
+    }
 
     let handle = DiscoverySession::start_with_config(cfg, on_restore)
         .await
@@ -53,6 +63,13 @@ pub async fn start_discovery(
     {
         let mut guard = state.discovery.lock().unwrap_or_else(|p| p.into_inner());
         *guard = Some(handle);
+    }
+    {
+        let mut last = state
+            .last_discovery_telemetry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *last = None;
     }
 
     state.logs.info(
@@ -90,6 +107,17 @@ pub async fn stop_discovery_and_probe(
     };
 
     let mode = handle.mode();
+    let mut final_telemetry = handle.telemetry_snapshot();
+    final_telemetry.active = false;
+    final_telemetry.remaining_secs = 0;
+    final_telemetry.observer_port = None;
+    {
+        let mut last = state
+            .last_discovery_telemetry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *last = Some(final_telemetry);
+    }
     let captured = handle.stop().map_err(|e| e.to_string())?;
     state.logs.info(
         "discovery",
@@ -126,6 +154,13 @@ pub fn get_discovery_status(state: State<'_, Arc<AppState>>) -> Result<Discovery
 }
 
 #[tauri::command]
+pub fn get_discovery_telemetry(
+    state: State<'_, Arc<AppState>>,
+) -> Result<DiscoveryTelemetrySnapshot, String> {
+    Ok(state.discovery_telemetry())
+}
+
+#[tauri::command]
 pub fn apply_discovery_suggestions(
     state: State<'_, Arc<AppState>>,
     group_id: String,
@@ -135,4 +170,70 @@ pub fn apply_discovery_suggestions(
     as_suffix: bool,
 ) -> Result<AppStateSnapshot, String> {
     state.apply_discovery_suggestions(group_id, new_group_name, target_id, domains, as_suffix)
+}
+
+#[tauri::command]
+pub async fn prune_discovery_rules(
+    state: State<'_, Arc<AppState>>,
+    domains: Vec<String>,
+) -> Result<AppStateSnapshot, String> {
+    let snap = state.prune_discovery_rules(domains)?;
+    #[cfg(feature = "core-mihomo")]
+    {
+        let _ = state.inner().reload_mihomo_if_running().await;
+    }
+    Ok(snap)
+}
+
+#[tauri::command]
+pub fn open_discovery_radar_window(app: AppHandle) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window(RADAR_WINDOW_LABEL) {
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let monitor = app
+        .get_webview_window("main")
+        .and_then(|w| w.current_monitor().ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten());
+
+    let (x, y, width, height) = if let Some(mon) = monitor {
+        let scale = mon.scale_factor();
+        let pos = mon.position().to_logical::<f64>(scale);
+        let size = mon.size().to_logical::<f64>(scale);
+        (pos.x, pos.y, size.width, size.height)
+    } else {
+        (0.0, 0.0, 1440.0, 900.0)
+    };
+
+    let builder = WebviewWindowBuilder::new(
+        &app,
+        RADAR_WINDOW_LABEL,
+        WebviewUrl::App("index.html?view=radar".into()),
+    )
+    .title("MeiRoute 白盒探测台")
+    .decorations(false)
+    .transparent(true)
+    .background_color(tauri::window::Color(0, 0, 0, 0))
+    .shadow(false)
+    .resizable(false)
+    .always_on_top(true)
+    .position(x, y)
+    .inner_size(width, height)
+    .visible(true);
+
+    let win = builder
+        .build()
+        .map_err(|e| format!("无法创建全屏探测窗口: {e}"))?;
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn close_discovery_radar_window(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(RADAR_WINDOW_LABEL) {
+        let _ = win.close();
+    }
+    Ok(())
 }
