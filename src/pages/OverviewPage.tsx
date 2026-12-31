@@ -83,6 +83,23 @@ export function OverviewPage({
   const [evaluating, setEvaluating] = useState(false);
 
   const pacActive = snapshot.sysproxy_status.kind !== "inactive";
+  const takeoverMode = snapshot.state.settings.network_takeover_mode ?? "pac";
+  const takeoverLabel =
+    takeoverMode === "tun"
+      ? "透明接管 (TUN)"
+      : takeoverMode === "transparent_proxy"
+        ? "透明代理扩展"
+        : takeoverMode === "system_proxy"
+          ? "系统代理直连"
+          : "系统 PAC";
+  const takeoverEndpoint =
+    takeoverMode === "tun"
+      ? "utun 虚拟网卡 · 不占系统代理"
+      : takeoverMode === "transparent_proxy"
+        ? "macOS 透明代理扩展 · 不占系统代理"
+        : takeoverMode === "system_proxy"
+          ? `127.0.0.1:${snapshot.state.settings.main_proxy_port}`
+          : snapshot.pac_url;
   const enabledGroups = snapshot.groups.filter((g) => g.enabled);
   const enabledRuleCount = enabledGroups.reduce(
     (sum, g) => sum + g.rules.filter((r) => r.enabled).length,
@@ -180,7 +197,7 @@ export function OverviewPage({
 
       {/* Top 3-Tier Responsive Status Cards */}
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
-        {/* Card 1: Smart Connect PAC Status */}
+        {/* Card 1: Smart Connect & Network Takeover Status */}
         <div className="surface-card surface-card-hover flex flex-col justify-between rounded-xl p-4">
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -188,7 +205,9 @@ export function OverviewPage({
                 <ShieldCheck className="h-[18px] w-[18px]" strokeWidth={1.75} />
               </div>
               <div>
-                <p className="text-xs font-medium text-[var(--text-muted)]">智能连接状态</p>
+                <p className="text-xs font-medium text-[var(--text-muted)]">
+                  智能连接 · {takeoverLabel}
+                </p>
                 <div className="mt-0.5 flex items-center gap-2">
                   <span className="text-sm font-semibold text-[var(--text-primary)]">
                     {modeLabel}
@@ -200,26 +219,37 @@ export function OverviewPage({
             <Switch
               checked={pacActive}
               onChange={onToggleSysProxy}
-              ariaLabel="切换系统 PAC 接管"
+              ariaLabel={`切换${takeoverLabel}`}
             />
           </div>
 
           <div className="mt-4 flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-app)] px-2.5 py-1.5 text-[11px]">
             <span className="truncate font-mono text-[var(--text-secondary)]">
-              {snapshot.pac_url}
+              {takeoverEndpoint}
             </span>
-            <button
-              type="button"
-              onClick={handleCopy}
-              className="shrink-0 cursor-pointer text-[var(--primary)] hover:underline"
-              title="复制 PAC 地址"
-            >
-              {copied ? (
-                <Check className="h-3.5 w-3.5 text-[var(--success)]" strokeWidth={1.75} />
-              ) : (
-                <Copy className="h-3.5 w-3.5" strokeWidth={1.75} />
+            <div className="flex shrink-0 items-center gap-2">
+              {takeoverMode === "pac" && (
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  className="shrink-0 cursor-pointer text-[var(--primary)] hover:underline"
+                  title="复制 PAC 地址"
+                >
+                  {copied ? (
+                    <Check className="h-3.5 w-3.5 text-[var(--success)]" strokeWidth={1.75} />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  )}
+                </button>
               )}
-            </button>
+              <button
+                type="button"
+                onClick={() => onNavigate("takeover")}
+                className="shrink-0 cursor-pointer font-medium text-[var(--primary)] hover:underline"
+              >
+                切换接管
+              </button>
+            </div>
           </div>
 
           <div className="mt-3 flex items-center justify-between text-[11px] text-[var(--text-muted)]">

@@ -53,6 +53,7 @@ const RULE_TYPE_LABELS: Record<RuleType, string> = {
   domain_exact: "精确域名",
   ip_cidr: "IP / CIDR",
   url_pattern: "URL 通配",
+  process_name: "进程名",
 };
 
 const SOURCE_LABELS = {
@@ -476,6 +477,7 @@ export function RulesPage({
                   <option value="domain_exact">精确域名</option>
                   <option value="ip_cidr">IP / CIDR</option>
                   <option value="url_pattern">URL 通配</option>
+                  <option value="process_name">进程名 (PROCESS-NAME)</option>
                 </select>
                 <input
                   type="text"

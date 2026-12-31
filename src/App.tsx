@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Menu, PanelTopOpen } from "lucide-react";
+import { AlertTriangle, Menu, PanelTopOpen, ShieldCheck } from "lucide-react";
 import * as api from "./api/tauri";
 import type {
   AppCapabilities,
@@ -14,6 +14,7 @@ import type {
   DiscoveryProbeResult,
   ExternalPortConfig,
   MihomoRuntimeStatus,
+  NetworkTakeoverMode,
   PacImportStrategy,
   PageId,
   ProxyMode,
@@ -22,6 +23,7 @@ import type {
   StrategyChannel,
   SubscriptionSummaryWithRaw,
   TrafficSample,
+  TunDnsConflictInfo,
   UnifiedNodeInfo,
 } from "./types/ipc";
 import { Sidebar, getNavItems } from "./components/Sidebar";
@@ -29,6 +31,7 @@ import { ModeSwitchBar } from "./components/ModeSwitchBar";
 import { TrayPopover } from "./components/TrayPopover";
 import { StatusDot, ToastContainer, type ToastItem } from "./components/UiPrimitives";
 import { OverviewPage } from "./pages/OverviewPage";
+import { TakeoverPage } from "./pages/TakeoverPage";
 import { RulesPage } from "./pages/RulesPage";
 import { DiscoveryPage } from "./pages/DiscoveryPage";
 import { ExternalPortsPage } from "./pages/ExternalPortsPage";
@@ -94,6 +97,11 @@ export default function App() {
 
   // Toast notifications
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [tunDnsPrompt, setTunDnsPrompt] = useState<{
+    conflict: TunDnsConflictInfo;
+    kind: "enable_takeover" | "switch_to_tun_active";
+  } | null>(null);
+  const [tunDnsBusy, setTunDnsBusy] = useState(false);
   const toastSeq = useRef(0);
 
   const notify = useCallback(
@@ -178,6 +186,7 @@ export default function App() {
     window.addEventListener("focus", refreshLive);
 
     let unlisten: (() => void) | null = null;
+    let unlistenRefresh: (() => void) | null = null;
     let disposed = false;
     if (api.isTauriRuntime()) {
       void listen<{ page: PageId; channels_tab?: ChannelsTab | null }>(
@@ -199,12 +208,23 @@ export default function App() {
           unlisten = fn;
         }
       });
+
+      void listen("tray-popover-refresh", () => {
+        refreshLive();
+      }).then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlistenRefresh = fn;
+        }
+      });
     }
 
     return () => {
       disposed = true;
       window.removeEventListener("focus", refreshLive);
       unlisten?.();
+      unlistenRefresh?.();
     };
   }, [hasEmbeddedCore, refreshCoreData]);
 
@@ -292,21 +312,76 @@ export default function App() {
     }
   };
 
-  const handleToggleSysProxy = async (enabled: boolean) => {
+  const applyToggleSysProxy = async (enabled: boolean) => {
     try {
       const next = await api.setSysproxyEnabled(enabled);
       setSnapshot(next);
-      const isDirectProxy = next.state.settings.network_takeover_mode === "system_proxy";
+      const mode = next.state.settings.network_takeover_mode;
+      const modeLabel =
+        mode === "tun"
+          ? "透明接管 (TUN)"
+          : mode === "transparent_proxy"
+            ? "macOS 透明代理扩展"
+            : mode === "system_proxy"
+              ? "系统代理直连"
+              : "系统 PAC 接管";
       notify(
         "success",
-        enabled
-          ? isDirectProxy
-            ? "系统代理直连已开启"
-            : "系统 PAC 接管已开启"
-          : "已停用并还原系统代理",
+        enabled ? `${modeLabel}已开启` : `已停用${modeLabel}并还原网络状态`,
       );
     } catch (err) {
       notify("error", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleToggleSysProxy = async (enabled: boolean) => {
+    if (
+      enabled &&
+      hasEmbeddedCore &&
+      snapshot &&
+      snapshot.state.settings.network_takeover_mode === "tun" &&
+      (snapshot.state.settings.tun_dns_hijack ?? true)
+    ) {
+      try {
+        const conflict = await api.detectTunDnsConflict();
+        if (conflict.has_conflict) {
+          setTunDnsPrompt({ conflict, kind: "enable_takeover" });
+          return;
+        }
+      } catch {
+        // Proceed if detection fails unexpectedly
+      }
+    }
+    await applyToggleSysProxy(enabled);
+  };
+
+  const handleConfirmTunDnsPrompt = async (disableDnsHijack: boolean) => {
+    if (!snapshot || !tunDnsPrompt) return;
+    const promptKind = tunDnsPrompt.kind;
+    setTunDnsBusy(true);
+    try {
+      if (disableDnsHijack || promptKind === "switch_to_tun_active") {
+        const nextSettings: AppSettings = {
+          ...snapshot.state.settings,
+          ...(disableDnsHijack ? { tun_dns_hijack: false } : {}),
+          ...(promptKind === "switch_to_tun_active" ? { network_takeover_mode: "tun" } : {}),
+        };
+        const saved = await api.saveSettings(nextSettings);
+        setSnapshot(saved);
+        if (disableDnsHijack) {
+          notify("info", "已关闭 TUN DNS 劫持，与本机 DNS 过滤兼容共存");
+        }
+      }
+      setTunDnsPrompt(null);
+      if (promptKind === "enable_takeover") {
+        await applyToggleSysProxy(true);
+      } else {
+        notify("success", "已切换至透明接管 (TUN)");
+      }
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : String(err));
+    } finally {
+      setTunDnsBusy(false);
     }
   };
 
@@ -742,8 +817,42 @@ export default function App() {
     }
   };
 
+  const handleChangeTakeoverMode = async (mode: NetworkTakeoverMode) => {
+    if (!snapshot) return;
+    if (
+      mode === "tun" &&
+      hasEmbeddedCore &&
+      snapshot.sysproxy_status.kind !== "inactive" &&
+      (snapshot.state.settings.tun_dns_hijack ?? true)
+    ) {
+      try {
+        const conflict = await api.detectTunDnsConflict();
+        if (conflict.has_conflict) {
+          setTunDnsPrompt({ conflict, kind: "switch_to_tun_active" });
+          return;
+        }
+      } catch {
+        // Proceed if detection fails
+      }
+    }
+    await handleSaveSettings({
+      ...snapshot.state.settings,
+      network_takeover_mode: mode,
+    });
+  };
+
   const currentNav = getNavItems(hasEmbeddedCore).find((n) => n.id === activePage);
   const pageTitle = currentNav?.label ?? "概览";
+  const headerTakeoverMode = snapshot?.state.settings.network_takeover_mode ?? "pac";
+  const headerTakeoverActive = snapshot?.sysproxy_status.kind !== "inactive";
+  const headerTakeoverLabel =
+    headerTakeoverMode === "tun"
+      ? "TUN"
+      : headerTakeoverMode === "transparent_proxy"
+        ? "透明扩展"
+        : headerTakeoverMode === "system_proxy"
+          ? "系统代理"
+          : "PAC";
 
   if (loading || !snapshot) {
     return (
@@ -763,7 +872,9 @@ export default function App() {
           activePage={activePage}
           onSelectPage={(p) => handleNavigate(p)}
           sysProxyStatus={snapshot.sysproxy_status}
+          takeoverMode={snapshot.state.settings.network_takeover_mode}
           pacPort={snapshot.pac_port}
+          mainProxyPort={snapshot.state.settings.main_proxy_port}
           discoveryActive={snapshot.discovery_status.active}
           onToggleSysProxy={handleToggleSysProxy}
           layoutTier={layoutTier}
@@ -807,6 +918,20 @@ export default function App() {
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleNavigate("takeover")}
+                title="点击管理或切换网络接管模式"
+                className={`hidden cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-colors sm:inline-flex ${
+                  activePage === "takeover"
+                    ? "border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <StatusDot tone={headerTakeoverActive ? "success" : "muted"} />
+                <span>{headerTakeoverLabel}</span>
+              </button>
+
               <ModeSwitchBar
                 mode={snapshot.state.proxy_mode}
                 onChange={handleSetMode}
@@ -833,8 +958,11 @@ export default function App() {
           {/* Independent Scrolling Main Content */}
           <main
             className={`min-h-0 flex-1 ${
-              activePage === "rules" || activePage === "logs" || activePage === "discovery"
-                ? "overflow-hidden p-4"
+              activePage === "rules" ||
+              activePage === "logs" ||
+              activePage === "discovery" ||
+              activePage === "takeover"
+                ? "overflow-hidden p-3.5"
                 : "overflow-y-auto p-4 md:p-5"
             }`}
           >
@@ -855,6 +983,20 @@ export default function App() {
                 onEvaluateChannels={handleEvaluateChannels}
                 onCopyPacUrl={handleCopyPacUrl}
                 onNavigate={handleNavigate}
+              />
+            )}
+
+            {activePage === "takeover" && (
+              <TakeoverPage
+                hasEmbeddedCore={hasEmbeddedCore}
+                snapshot={snapshot}
+                channels={snapshot.state.strategy_channels}
+                channelStatuses={channelStatuses}
+                onToggleSysProxy={handleToggleSysProxy}
+                onChangeTakeoverMode={handleChangeTakeoverMode}
+                onSaveSettings={handleSaveSettings}
+                onNavigate={handleNavigate}
+                onNotify={notify}
               />
             )}
 
@@ -1009,6 +1151,7 @@ export default function App() {
         subscriptions={subscriptions}
         onSetMode={handleSetMode}
         onToggleSysProxy={handleToggleSysProxy}
+        onChangeTakeoverMode={handleChangeTakeoverMode}
         onToggleAutostart={handleToggleAutostart}
         onStartDiscovery={(mode) => {
           handleStartDiscovery(mode);
@@ -1019,6 +1162,86 @@ export default function App() {
       />
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+
+      {/* TUN DNS Conflict Confirmation Modal */}
+      {tunDnsPrompt && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]"
+          onMouseDown={() => !tunDnsBusy && setTunDnsPrompt(null)}
+        >
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-2xl"
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--warning-soft)] text-[var(--warning)]">
+                <AlertTriangle className="h-5 w-5" strokeWidth={1.8} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                  检测到 TUN DNS 劫持冲突
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                  {tunDnsPrompt.conflict.reason}
+                </p>
+              </div>
+            </div>
+
+            {(tunDnsPrompt.conflict.detected_apps.length > 0 ||
+              tunDnsPrompt.conflict.loopback_dns_detected) && (
+              <div className="mt-3 flex flex-wrap gap-1.5 rounded-xl bg-[var(--bg-app)] p-2.5 text-[11px]">
+                {tunDnsPrompt.conflict.detected_apps.map((app) => (
+                  <span
+                    key={app}
+                    className="rounded-md bg-[var(--warning-soft)] px-2 py-0.5 font-medium text-[var(--warning)]"
+                  >
+                    已运行：{app}
+                  </span>
+                ))}
+                {tunDnsPrompt.conflict.loopback_dns_detected && (
+                  <span className="rounded-md bg-[var(--bg-muted)] px-2 py-0.5 font-mono text-[var(--text-secondary)]">
+                    本机回环 DNS (127.x / ::1)
+                  </span>
+                )}
+              </div>
+            )}
+
+            <div className="mt-3 flex items-start gap-2 rounded-xl border border-[var(--success)]/30 bg-[var(--success-soft)]/50 px-3 py-2 text-[11.5px] text-[var(--text-primary)]">
+              <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--success)]" strokeWidth={2} />
+              <span>{tunDnsPrompt.conflict.recommended_action}</span>
+            </div>
+
+            <div className="mt-4 flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={tunDnsBusy}
+                onClick={() => void handleConfirmTunDnsPrompt(true)}
+                className="btn-primary w-full cursor-pointer rounded-xl px-3.5 py-2 text-xs font-semibold"
+              >
+                {tunDnsBusy ? "正在应用并开启 TUN..." : "关闭 TUN DNS 劫持并开启（推荐）"}
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={tunDnsBusy}
+                  onClick={() => void handleConfirmTunDnsPrompt(false)}
+                  className="btn-secondary flex-1 cursor-pointer rounded-xl px-3 py-1.5 text-xs font-medium"
+                >
+                  仍保留 DNS 劫持并开启
+                </button>
+                <button
+                  type="button"
+                  disabled={tunDnsBusy}
+                  onClick={() => setTunDnsPrompt(null)}
+                  className="btn-secondary cursor-pointer rounded-xl px-3 py-1.5 text-xs font-medium text-[var(--text-muted)]"
+                >
+                  取消
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

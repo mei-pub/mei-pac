@@ -1,12 +1,13 @@
 "use strict";
 
-const SESSION_STORAGE_KEY = "mei_tab_failures_v1";
+const SESSION_STORAGE_KEY = "mei_tab_failures_v2";
 const PROXY_ENABLED_KEY = "mei_browser_proxy_enabled";
 const PROXY_PORT_KEY = "mei_browser_proxy_port";
 const DEFAULT_BROWSER_PROXY_PORT = 17895;
 const BADGE_BG_COLOR = "#E11D48";
 const BADGE_TEXT_COLOR = "#FFFFFF";
 const MAX_HOSTS_PER_TAB = 200;
+const REQUEST_TIMEOUT_MS = 5000;
 
 async function applyBrowserProxy(enabled, port) {
   const safePort =
@@ -65,14 +66,46 @@ async function restoreProxyState() {
   }
 }
 
+// Non-proxy / client-side errors ignored by SwitchyOmega-style request monitoring
 const IGNORED_ERRORS = new Set([
   "net::ERR_ABORTED",
   "net::ERR_BLOCKED_BY_CLIENT",
   "net::ERR_CACHE_MISS",
+  "net::ERR_BLOCKED_BY_RESPONSE",
+  "net::ERR_BLOCKED_BY_ORB",
+  "net::ERR_CANCELED",
+  "net::ERR_FAILED",
+  "net::ERR_UNKNOWN_URL_SCHEME",
+  "net::ERR_FILE_NOT_FOUND",
 ]);
 
-/** @type {Map<number, Map<string, { host: string, error: string, count: number, lastSeen: number, sampleUrl: string }>>} */
+/**
+ * @typedef {{
+ *   host: string,
+ *   error: string,
+ *   errorCount: number,
+ *   timeoutCount: number,
+ *   count: number,
+ *   lastSeen: number,
+ *   sampleUrl: string,
+ *   isMainFrame: boolean
+ * }} FailureEntry
+ */
+
+/** @type {Map<number, Map<string, FailureEntry>>} */
 const tabFailures = new Map();
+
+/**
+ * @type {Map<string, {
+ *   tabId: number,
+ *   host: string,
+ *   url: string,
+ *   isMainFrame: boolean,
+ *   timer: ReturnType<typeof setTimeout> | null,
+ *   timedOut: boolean
+ * }>}
+ */
+const inFlightRequests = new Map();
 
 /** @type {Promise<void> | null} */
 let hydrationPromise = null;
@@ -111,7 +144,6 @@ function isIgnoredHost(rawHost) {
     return true;
   }
 
-  // IPv6 literal (loopback, link-local, ULA, or raw IPv6)
   if (host.includes(":")) {
     if (
       host === "::1" ||
@@ -132,7 +164,6 @@ function isIgnoredHost(rawHost) {
     return true;
   }
 
-  // Ignore single-label intranet hostnames without dots
   if (!host.includes(".")) {
     return true;
   }
@@ -204,12 +235,18 @@ function ensureHydrated() {
           for (const item of list) {
             if (!item || typeof item.host !== "string") continue;
             if (!hostMap.has(item.host)) {
+              const errorCount = Number(item.errorCount) || 0;
+              const timeoutCount = Number(item.timeoutCount) || 0;
+              const total = Number(item.count) || Math.max(1, errorCount + timeoutCount);
               hostMap.set(item.host, {
                 host: item.host,
                 error: String(item.error || "UNKNOWN"),
-                count: Number(item.count) || 1,
+                errorCount,
+                timeoutCount,
+                count: total,
                 lastSeen: Number(item.lastSeen) || Date.now(),
                 sampleUrl: String(item.sampleUrl || ""),
+                isMainFrame: Boolean(item.isMainFrame),
               });
             }
           }
@@ -247,73 +284,256 @@ async function updateBadge(tabId) {
   }
 }
 
-async function recordFailure(details) {
-  if (!details || typeof details.tabId !== "number" || details.tabId < 0) {
-    return;
-  }
-  if (IGNORED_ERRORS.has(details.error)) {
-    return;
-  }
-
-  const host = extractHttpHost(details.url);
-  if (!host || isIgnoredHost(host)) {
-    return;
-  }
-
-  await ensureHydrated();
-
-  let hostMap = tabFailures.get(details.tabId);
-  if (!hostMap) {
-    hostMap = new Map();
-    tabFailures.set(details.tabId, hostMap);
-  }
-
-  const existing = hostMap.get(host);
-  if (existing) {
-    existing.count += 1;
-    existing.error = details.error || existing.error;
-    existing.lastSeen = Date.now();
-    existing.sampleUrl = details.url || existing.sampleUrl;
-  } else {
-    if (hostMap.size >= MAX_HOSTS_PER_TAB) {
-      const oldestKey = hostMap.keys().next().value;
-      if (oldestKey !== undefined) {
-        hostMap.delete(oldestKey);
-      }
+function clearTabInFlight(tabId) {
+  for (const [reqId, entry] of inFlightRequests.entries()) {
+    if (entry.tabId === tabId) {
+      if (entry.timer) clearTimeout(entry.timer);
+      inFlightRequests.delete(reqId);
     }
-    hostMap.set(host, {
-      host,
-      error: details.error || "UNKNOWN",
-      count: 1,
-      lastSeen: Date.now(),
-      sampleUrl: details.url || "",
-    });
   }
-
-  schedulePersist();
-  await updateBadge(details.tabId);
 }
 
-chrome.webRequest.onErrorOccurred.addListener(
+function getOrCreateHostMap(tabId) {
+  let hostMap = tabFailures.get(tabId);
+  if (!hostMap) {
+    hostMap = new Map();
+    tabFailures.set(tabId, hostMap);
+  }
+  return hostMap;
+}
+
+function evictIfNeeded(hostMap) {
+  if (hostMap.size >= MAX_HOSTS_PER_TAB) {
+    const oldestKey = hostMap.keys().next().value;
+    if (oldestKey !== undefined) {
+      hostMap.delete(oldestKey);
+    }
+  }
+}
+
+async function recordTimeout(tabId, host, url, isMainFrame) {
+  await ensureHydrated();
+  const hostMap = getOrCreateHostMap(tabId);
+  const existing = hostMap.get(host);
+  if (existing) {
+    existing.timeoutCount += 1;
+    existing.count = existing.errorCount + existing.timeoutCount;
+    if (existing.errorCount === 0) {
+      existing.error = "TIMEOUT_HANG";
+    }
+    existing.lastSeen = Date.now();
+    existing.sampleUrl = url || existing.sampleUrl;
+    existing.isMainFrame = existing.isMainFrame || isMainFrame;
+  } else {
+    evictIfNeeded(hostMap);
+    hostMap.set(host, {
+      host,
+      error: "TIMEOUT_HANG",
+      errorCount: 0,
+      timeoutCount: 1,
+      count: 1,
+      lastSeen: Date.now(),
+      sampleUrl: url || "",
+      isMainFrame: Boolean(isMainFrame),
+    });
+  }
+  schedulePersist();
+  await updateBadge(tabId);
+}
+
+async function releaseTimeoutForHost(tabId, host) {
+  await ensureHydrated();
+  const hostMap = tabFailures.get(tabId);
+  if (!hostMap) return;
+  const existing = hostMap.get(host);
+  if (!existing) return;
+  if (existing.timeoutCount > 0) {
+    existing.timeoutCount -= 1;
+  }
+  existing.count = existing.errorCount + existing.timeoutCount;
+  if (existing.count <= 0) {
+    hostMap.delete(host);
+    if (hostMap.size === 0) {
+      tabFailures.delete(tabId);
+    }
+  }
+  schedulePersist();
+  await updateBadge(tabId);
+}
+
+async function clearHostFailure(tabId, host) {
+  await ensureHydrated();
+  const hostMap = tabFailures.get(tabId);
+  if (!hostMap || !hostMap.delete(host)) return;
+  if (hostMap.size === 0) {
+    tabFailures.delete(tabId);
+  }
+  schedulePersist();
+  await updateBadge(tabId);
+}
+
+async function recordHardError(tabId, host, url, error, isMainFrame) {
+  await ensureHydrated();
+  const hostMap = getOrCreateHostMap(tabId);
+  const existing = hostMap.get(host);
+  if (existing) {
+    existing.errorCount += 1;
+    existing.count = existing.errorCount + existing.timeoutCount;
+    existing.error = error || existing.error;
+    existing.lastSeen = Date.now();
+    existing.sampleUrl = url || existing.sampleUrl;
+    existing.isMainFrame = existing.isMainFrame || isMainFrame;
+  } else {
+    evictIfNeeded(hostMap);
+    hostMap.set(host, {
+      host,
+      error: error || "UNKNOWN",
+      errorCount: 1,
+      timeoutCount: 0,
+      count: 1,
+      lastSeen: Date.now(),
+      sampleUrl: url || "",
+      isMainFrame: Boolean(isMainFrame),
+    });
+  }
+  schedulePersist();
+  await updateBadge(tabId);
+}
+
+function finishInFlight(requestId) {
+  const entry = inFlightRequests.get(requestId);
+  if (!entry) return null;
+  if (entry.timer) {
+    clearTimeout(entry.timer);
+    entry.timer = null;
+  }
+  inFlightRequests.delete(requestId);
+  return entry;
+}
+
+// 1. Track every request start & reset tab state on main_frame navigation/reload (SwitchyOmega pattern)
+chrome.webRequest.onBeforeRequest.addListener(
   (details) => {
-    void recordFailure(details);
+    if (!details || typeof details.tabId !== "number" || details.tabId < 0) {
+      return;
+    }
+
+    const isMainFrame = details.type === "main_frame";
+    if (isMainFrame) {
+      clearTabInFlight(details.tabId);
+      void (async () => {
+        await ensureHydrated();
+        if (tabFailures.delete(details.tabId)) {
+          await persistNow();
+        }
+        await updateBadge(details.tabId);
+      })();
+    }
+
+    const host = extractHttpHost(details.url);
+    if (!host || isIgnoredHost(host)) {
+      return;
+    }
+
+    const prev = inFlightRequests.get(details.requestId);
+    if (prev?.timer) {
+      clearTimeout(prev.timer);
+    }
+
+    const entry = {
+      tabId: details.tabId,
+      host,
+      url: details.url || "",
+      isMainFrame,
+      timedOut: false,
+      timer: null,
+    };
+
+    entry.timer = setTimeout(() => {
+      const current = inFlightRequests.get(details.requestId);
+      if (!current || current.timedOut) return;
+      current.timedOut = true;
+      current.timer = null;
+      void recordTimeout(current.tabId, current.host, current.url, current.isMainFrame);
+    }, REQUEST_TIMEOUT_MS);
+
+    inFlightRequests.set(details.requestId, entry);
   },
   { urls: ["<all_urls>"] }
 );
 
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.status === "loading" && changeInfo.url) {
-    void (async () => {
-      await ensureHydrated();
-      if (tabFailures.delete(tabId)) {
-        await persistNow();
-      }
-      await updateBadge(tabId);
-    })();
+// 2. Cancel hang timer as soon as server responds or redirects
+function handleRequestAlive(details) {
+  if (!details) return;
+  const entry = finishInFlight(details.requestId);
+  if (entry && entry.timedOut) {
+    void releaseTimeoutForHost(entry.tabId, entry.host);
   }
+}
+
+chrome.webRequest.onHeadersReceived.addListener(handleRequestAlive, {
+  urls: ["<all_urls>"],
+});
+chrome.webRequest.onBeforeRedirect.addListener(handleRequestAlive, {
+  urls: ["<all_urls>"],
+});
+chrome.webRequest.onResponseStarted.addListener(handleRequestAlive, {
+  urls: ["<all_urls>"],
 });
 
+// 3. Auto-clear host failure when a request to that host completes successfully (< 400)
+chrome.webRequest.onCompleted.addListener(
+  (details) => {
+    if (!details || typeof details.tabId !== "number" || details.tabId < 0) {
+      return;
+    }
+    const entry = finishInFlight(details.requestId);
+    const host = entry?.host || extractHttpHost(details.url);
+    if (typeof details.statusCode === "number" && details.statusCode > 0 && details.statusCode < 400) {
+      if (host && !isIgnoredHost(host)) {
+        void clearHostFailure(details.tabId, host);
+      }
+    } else if (entry && entry.timedOut) {
+      void releaseTimeoutForHost(entry.tabId, entry.host);
+    }
+  },
+  { urls: ["<all_urls>"] }
+);
+
+// 4. Record real network errors & filter out client/noise errors
+chrome.webRequest.onErrorOccurred.addListener(
+  (details) => {
+    if (!details || typeof details.tabId !== "number" || details.tabId < 0) {
+      return;
+    }
+    const entry = finishInFlight(details.requestId);
+    const host = entry?.host || extractHttpHost(details.url);
+    const isMainFrame = entry ? entry.isMainFrame : details.type === "main_frame";
+
+    void (async () => {
+      if (entry && entry.timedOut) {
+        await releaseTimeoutForHost(entry.tabId, entry.host);
+      }
+      if (IGNORED_ERRORS.has(details.error)) {
+        return;
+      }
+      if (!host || isIgnoredHost(host)) {
+        return;
+      }
+      await recordHardError(
+        details.tabId,
+        host,
+        details.url || entry?.url || "",
+        details.error,
+        isMainFrame
+      );
+    })();
+  },
+  { urls: ["<all_urls>"] }
+);
+
 chrome.tabs.onRemoved.addListener((tabId) => {
+  clearTabInFlight(tabId);
   void (async () => {
     await ensureHydrated();
     if (tabFailures.delete(tabId)) {
@@ -334,7 +554,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       const hostMap =
         Number.isInteger(tabId) && tabId >= 0 ? tabFailures.get(tabId) : null;
       const failures = hostMap
-        ? Array.from(hostMap.values()).sort((a, b) => b.lastSeen - a.lastSeen)
+        ? Array.from(hostMap.values()).sort((a, b) => {
+            if (a.isMainFrame !== b.isMainFrame) return a.isMainFrame ? -1 : 1;
+            return b.lastSeen - a.lastSeen;
+          })
         : [];
       sendResponse({ ok: true, tabId, failures });
     })();
@@ -346,9 +569,33 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       await ensureHydrated();
       const tabId = Number(message.tabId);
       if (Number.isInteger(tabId) && tabId >= 0) {
+        clearTabInFlight(tabId);
         tabFailures.delete(tabId);
         await persistNow();
         await updateBadge(tabId);
+      }
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
+  if (message.type === "REMOVE_TAB_FAILURE_HOSTS") {
+    void (async () => {
+      await ensureHydrated();
+      const tabId = Number(message.tabId);
+      const hosts = Array.isArray(message.hosts) ? message.hosts : [];
+      if (Number.isInteger(tabId) && tabId >= 0 && hosts.length > 0) {
+        const hostMap = tabFailures.get(tabId);
+        if (hostMap) {
+          for (const h of hosts) {
+            hostMap.delete(String(h).toLowerCase());
+          }
+          if (hostMap.size === 0) {
+            tabFailures.delete(tabId);
+          }
+          await persistNow();
+          await updateBadge(tabId);
+        }
       }
       sendResponse({ ok: true });
     })();

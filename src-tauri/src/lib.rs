@@ -9,7 +9,7 @@ pub mod state;
 pub mod storage;
 pub mod sysproxy;
 
-use crate::model::ProxyMode;
+use crate::model::{NetworkTakeoverMode, ProxyMode};
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -26,8 +26,20 @@ const PRODUCT_NAME: &str = "MeiRoute";
 #[cfg(not(feature = "core-mihomo"))]
 const PRODUCT_NAME: &str = "Mei PAC";
 
+#[cfg(feature = "core-mihomo")]
+const TRAY_ID: &str = "meiroute-tray";
+#[cfg(not(feature = "core-mihomo"))]
 const TRAY_ID: &str = "mei-pac-tray";
+
 const TRAY_POPOVER_LABEL: &str = "tray-popover";
+const MENU_TOGGLE_TAKEOVER: &str = "toggle_takeover";
+const MENU_TAKEOVER_PAC: &str = "takeover_pac";
+const MENU_TAKEOVER_SYSPROXY: &str = "takeover_system_proxy";
+#[cfg(feature = "core-mihomo")]
+const MENU_TAKEOVER_TUN: &str = "takeover_tun";
+#[cfg(feature = "core-mihomo")]
+const MENU_TAKEOVER_TRANSPARENT: &str = "takeover_transparent_proxy";
+const MENU_OPEN_TAKEOVER: &str = "open_takeover";
 const MENU_MODE_SMART: &str = "mode_smart";
 const MENU_MODE_GLOBAL: &str = "mode_global";
 const MENU_MODE_DIRECT: &str = "mode_direct";
@@ -181,11 +193,90 @@ fn toggle_tray_popover(app: &AppHandle, tray_rect: Rect) {
 }
 
 fn setup_tray(app: &AppHandle, app_state: Arc<AppState>) -> tauri::Result<()> {
-    let autostart_checked = app_state.persisted_clone().settings.autostart;
+    let persisted = app_state.persisted_clone();
+    let autostart_checked = persisted.settings.autostart;
+    let takeover_active = !matches!(
+        app_state.snapshot().sysproxy_status,
+        crate::sysproxy::SysProxyStatus::Inactive
+    );
+    let current_takeover = persisted.settings.network_takeover_mode;
+    let current_proxy_mode = persisted.proxy_mode;
 
-    let item_smart = MenuItem::with_id(app, MENU_MODE_SMART, "智能连接", true, None::<&str>)?;
-    let item_global = MenuItem::with_id(app, MENU_MODE_GLOBAL, "全局代理", true, None::<&str>)?;
-    let item_direct = MenuItem::with_id(app, MENU_MODE_DIRECT, "直连暂停", true, None::<&str>)?;
+    let item_takeover_toggle = CheckMenuItem::with_id(
+        app,
+        MENU_TOGGLE_TAKEOVER,
+        "启用网络接管",
+        true,
+        takeover_active,
+        None::<&str>,
+    )?;
+    let item_takeover_pac = CheckMenuItem::with_id(
+        app,
+        MENU_TAKEOVER_PAC,
+        "接管方式：系统 PAC",
+        true,
+        current_takeover == NetworkTakeoverMode::Pac,
+        None::<&str>,
+    )?;
+    let item_takeover_sysproxy = CheckMenuItem::with_id(
+        app,
+        MENU_TAKEOVER_SYSPROXY,
+        "接管方式：系统代理直连",
+        true,
+        current_takeover == NetworkTakeoverMode::SystemProxy,
+        None::<&str>,
+    )?;
+    #[cfg(feature = "core-mihomo")]
+    let item_takeover_tun = CheckMenuItem::with_id(
+        app,
+        MENU_TAKEOVER_TUN,
+        "接管方式：透明接管 (TUN)",
+        true,
+        current_takeover == NetworkTakeoverMode::Tun,
+        None::<&str>,
+    )?;
+    #[cfg(feature = "core-mihomo")]
+    let item_takeover_transparent = CheckMenuItem::with_id(
+        app,
+        MENU_TAKEOVER_TRANSPARENT,
+        "接管方式：透明代理扩展",
+        true,
+        current_takeover == NetworkTakeoverMode::TransparentProxy,
+        None::<&str>,
+    )?;
+    let item_open_takeover = MenuItem::with_id(
+        app,
+        MENU_OPEN_TAKEOVER,
+        "打开网络接管中心…",
+        true,
+        None::<&str>,
+    )?;
+    let sep0 = PredefinedMenuItem::separator(app)?;
+
+    let item_smart = CheckMenuItem::with_id(
+        app,
+        MENU_MODE_SMART,
+        "路由模式：智能连接",
+        true,
+        current_proxy_mode == ProxyMode::Whitelist,
+        None::<&str>,
+    )?;
+    let item_global = CheckMenuItem::with_id(
+        app,
+        MENU_MODE_GLOBAL,
+        "路由模式：全局代理",
+        true,
+        current_proxy_mode == ProxyMode::Global,
+        None::<&str>,
+    )?;
+    let item_direct = CheckMenuItem::with_id(
+        app,
+        MENU_MODE_DIRECT,
+        "路由模式：直连暂停",
+        true,
+        current_proxy_mode == ProxyMode::Direct,
+        None::<&str>,
+    )?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let item_autostart = CheckMenuItem::with_id(
         app,
@@ -199,9 +290,17 @@ fn setup_tray(app: &AppHandle, app_state: Arc<AppState>) -> tauri::Result<()> {
     let item_show = MenuItem::with_id(app, MENU_SHOW_WINDOW, "打开主窗口", true, None::<&str>)?;
     let item_quit = MenuItem::with_id(app, MENU_SAFE_QUIT, "安全退出", true, None::<&str>)?;
 
+    #[cfg(feature = "core-mihomo")]
     let menu = Menu::with_items(
         app,
         &[
+            &item_takeover_toggle,
+            &item_takeover_pac,
+            &item_takeover_sysproxy,
+            &item_takeover_tun,
+            &item_takeover_transparent,
+            &item_open_takeover,
+            &sep0,
             &item_smart,
             &item_global,
             &item_direct,
@@ -213,8 +312,54 @@ fn setup_tray(app: &AppHandle, app_state: Arc<AppState>) -> tauri::Result<()> {
         ],
     )?;
 
+    #[cfg(not(feature = "core-mihomo"))]
+    let menu = Menu::with_items(
+        app,
+        &[
+            &item_takeover_toggle,
+            &item_takeover_pac,
+            &item_takeover_sysproxy,
+            &item_open_takeover,
+            &sep0,
+            &item_smart,
+            &item_global,
+            &item_direct,
+            &sep1,
+            &item_autostart,
+            &sep2,
+            &item_show,
+            &item_quit,
+        ],
+    )?;
+
+    let takeover_toggle_cb = item_takeover_toggle.clone();
+    let takeover_pac_cb = item_takeover_pac.clone();
+    let takeover_sysproxy_cb = item_takeover_sysproxy.clone();
+    #[cfg(feature = "core-mihomo")]
+    let takeover_tun_cb = item_takeover_tun.clone();
+    #[cfg(feature = "core-mihomo")]
+    let takeover_transparent_cb = item_takeover_transparent.clone();
+    let smart_cb = item_smart.clone();
+    let global_cb = item_global.clone();
+    let direct_cb = item_direct.clone();
     let autostart_item_for_cb = item_autostart.clone();
     let state_for_menu = Arc::clone(&app_state);
+
+    let sync_takeover_checks = move |mode: NetworkTakeoverMode| {
+        let _ = takeover_pac_cb.set_checked(mode == NetworkTakeoverMode::Pac);
+        let _ = takeover_sysproxy_cb.set_checked(mode == NetworkTakeoverMode::SystemProxy);
+        #[cfg(feature = "core-mihomo")]
+        {
+            let _ = takeover_tun_cb.set_checked(mode == NetworkTakeoverMode::Tun);
+            let _ = takeover_transparent_cb.set_checked(mode == NetworkTakeoverMode::TransparentProxy);
+        }
+    };
+
+    let sync_mode_checks = move |mode: ProxyMode| {
+        let _ = smart_cb.set_checked(mode == ProxyMode::Whitelist);
+        let _ = global_cb.set_checked(mode == ProxyMode::Global);
+        let _ = direct_cb.set_checked(mode == ProxyMode::Direct);
+    };
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
@@ -231,30 +376,107 @@ fn setup_tray(app: &AppHandle, app_state: Arc<AppState>) -> tauri::Result<()> {
                 toggle_tray_popover(tray.app_handle(), rect);
             }
         })
-        .on_menu_event(move |app, event| match event.id().as_ref() {
-            MENU_MODE_SMART => {
-                let _ = state_for_menu.set_proxy_mode(ProxyMode::Whitelist);
-            }
-            MENU_MODE_GLOBAL => {
-                let _ = state_for_menu.set_proxy_mode(ProxyMode::Global);
-            }
-            MENU_MODE_DIRECT => {
-                let _ = state_for_menu.set_proxy_mode(ProxyMode::Direct);
-            }
-            MENU_AUTOSTART => {
-                let next = !state_for_menu.persisted_clone().settings.autostart;
-                if state_for_menu.toggle_autostart(next).is_ok() {
-                    let _ = autostart_item_for_cb.set_checked(next);
+        .on_menu_event(move |app, event| {
+            let id = event.id().as_ref();
+            match id {
+                MENU_TOGGLE_TAKEOVER => {
+                    let st = Arc::clone(&state_for_menu);
+                    let toggle_item = takeover_toggle_cb.clone();
+                    let app_handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let currently_active = !matches!(
+                            st.snapshot().sysproxy_status,
+                            crate::sysproxy::SysProxyStatus::Inactive
+                        );
+                        if let Ok(snap) = st.set_takeover_enabled(!currently_active).await {
+                            let active = !matches!(
+                                snap.sysproxy_status,
+                                crate::sysproxy::SysProxyStatus::Inactive
+                            );
+                            let _ = toggle_item.set_checked(active);
+                            let _ = app_handle.emit("tray-popover-refresh", ());
+                        } else {
+                            let _ = toggle_item.set_checked(currently_active);
+                        }
+                    });
                 }
+                MENU_TAKEOVER_PAC | MENU_TAKEOVER_SYSPROXY => {
+                    let next_mode = if id == MENU_TAKEOVER_PAC {
+                        NetworkTakeoverMode::Pac
+                    } else {
+                        NetworkTakeoverMode::SystemProxy
+                    };
+                    sync_takeover_checks(next_mode);
+                    let st = Arc::clone(&state_for_menu);
+                    let app_handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let mut settings = st.persisted_clone().settings;
+                        settings.network_takeover_mode = next_mode;
+                        if st.save_settings(settings).await.is_ok() {
+                            let _ = app_handle.emit("tray-popover-refresh", ());
+                        }
+                    });
+                }
+                #[cfg(feature = "core-mihomo")]
+                MENU_TAKEOVER_TUN | MENU_TAKEOVER_TRANSPARENT => {
+                    let next_mode = if id == MENU_TAKEOVER_TUN {
+                        NetworkTakeoverMode::Tun
+                    } else {
+                        NetworkTakeoverMode::TransparentProxy
+                    };
+                    sync_takeover_checks(next_mode);
+                    let st = Arc::clone(&state_for_menu);
+                    let app_handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let mut settings = st.persisted_clone().settings;
+                        settings.network_takeover_mode = next_mode;
+                        if st.save_settings(settings).await.is_ok() {
+                            let _ = app_handle.emit("tray-popover-refresh", ());
+                        }
+                    });
+                }
+                MENU_OPEN_TAKEOVER => {
+                    let _ = crate::commands::pac_cmds::open_main_window(
+                        app.clone(),
+                        Some("takeover".to_string()),
+                        None,
+                    );
+                }
+                MENU_MODE_SMART | MENU_MODE_GLOBAL | MENU_MODE_DIRECT => {
+                    let next_mode = match id {
+                        MENU_MODE_GLOBAL => ProxyMode::Global,
+                        MENU_MODE_DIRECT => ProxyMode::Direct,
+                        _ => ProxyMode::Whitelist,
+                    };
+                    sync_mode_checks(next_mode);
+                    let st = Arc::clone(&state_for_menu);
+                    let app_handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if st.set_proxy_mode(next_mode).is_ok() {
+                            #[cfg(feature = "core-mihomo")]
+                            {
+                                let _ = st.reload_mihomo_if_running().await;
+                            }
+                            let _ = app_handle.emit("tray-popover-refresh", ());
+                        }
+                    });
+                }
+                MENU_AUTOSTART => {
+                    let next = !state_for_menu.persisted_clone().settings.autostart;
+                    if state_for_menu.toggle_autostart(next).is_ok() {
+                        let _ = autostart_item_for_cb.set_checked(next);
+                        let _ = app.emit("tray-popover-refresh", ());
+                    }
+                }
+                MENU_SHOW_WINDOW => {
+                    show_main_window(app);
+                }
+                MENU_SAFE_QUIT => {
+                    state_for_menu.shutdown_cleanup();
+                    app.exit(0);
+                }
+                _ => {}
             }
-            MENU_SHOW_WINDOW => {
-                show_main_window(app);
-            }
-            MENU_SAFE_QUIT => {
-                state_for_menu.shutdown_cleanup();
-                app.exit(0);
-            }
-            _ => {}
         });
 
     #[cfg(target_os = "macos")]
@@ -284,10 +506,14 @@ fn setup_tray(app: &AppHandle, app_state: Arc<AppState>) -> tauri::Result<()> {
 pub fn run() {
     let builder = tauri::Builder::default()
         .setup(|app| {
+            #[cfg(feature = "core-mihomo")]
+            let fallback_data_dir = PathBuf::from("./meiroute-data");
+            #[cfg(not(feature = "core-mihomo"))]
+            let fallback_data_dir = PathBuf::from("./mei-pac-data");
             let data_dir = app
                 .path()
                 .app_data_dir()
-                .unwrap_or_else(|_| PathBuf::from("./mei-pac-data"));
+                .unwrap_or(fallback_data_dir);
             let log_dir = app
                 .path()
                 .app_log_dir()
@@ -394,6 +620,11 @@ pub fn run() {
         commands::core_cmds::close_mihomo_connection,
         commands::core_cmds::close_all_mihomo_connections,
         commands::core_cmds::get_traffic_history,
+        commands::core_cmds::get_tun_elevation_status,
+        commands::core_cmds::install_tun_persistent_auth,
+        commands::core_cmds::revoke_tun_persistent_auth,
+        commands::core_cmds::get_transparent_proxy_status,
+        commands::core_cmds::detect_tun_dns_conflict,
     ]);
 
     #[cfg(not(feature = "core-mihomo"))]

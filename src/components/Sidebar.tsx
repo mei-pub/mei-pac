@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import {
   LayoutDashboard,
+  Network,
   ShieldCheck,
   Radar,
   Plug,
@@ -14,7 +15,7 @@ import {
   X,
   Power,
 } from "lucide-react";
-import type { PageId, SysProxyStatus } from "../types/ipc";
+import type { NetworkTakeoverMode, PageId, SysProxyStatus } from "../types/ipc";
 import { BrandLogo } from "./BrandLogo";
 import { StatusDot, Switch } from "./UiPrimitives";
 
@@ -27,6 +28,7 @@ export interface NavItemDef {
 export function getNavItems(hasEmbeddedCore: boolean): NavItemDef[] {
   const base: NavItemDef[] = [
     { id: "overview", label: "概览", icon: LayoutDashboard },
+    { id: "takeover", label: "网络接管", icon: Network },
     { id: "rules", label: "智能连接", icon: ShieldCheck },
     { id: "discovery", label: "自动探测", icon: Radar },
   ];
@@ -56,7 +58,9 @@ interface SidebarProps {
   activePage: PageId;
   onSelectPage: (page: PageId) => void;
   sysProxyStatus: SysProxyStatus;
+  takeoverMode?: NetworkTakeoverMode;
   pacPort: number;
+  mainProxyPort?: number;
   discoveryActive: boolean;
   onToggleSysProxy: (enabled: boolean) => void;
   layoutTier: "wide" | "rail" | "drawer";
@@ -71,7 +75,9 @@ export function Sidebar({
   activePage,
   onSelectPage,
   sysProxyStatus,
+  takeoverMode = "pac",
   pacPort,
+  mainProxyPort = 17890,
   discoveryActive,
   onToggleSysProxy,
   layoutTier,
@@ -81,6 +87,22 @@ export function Sidebar({
 }: SidebarProps) {
   const navItems = getNavItems(hasEmbeddedCore);
   const pacActive = sysProxyStatus.kind !== "inactive";
+  const takeoverShortLabel =
+    takeoverMode === "tun"
+      ? "透明接管 TUN"
+      : takeoverMode === "transparent_proxy"
+        ? "透明代理扩展"
+        : takeoverMode === "system_proxy"
+          ? "系统代理直连"
+          : "系统 PAC";
+  const takeoverSubText =
+    takeoverMode === "tun"
+      ? "utun 虚拟网卡 · 不占系统代理"
+      : takeoverMode === "transparent_proxy"
+        ? "macOS 透明代理 · 不占系统代理"
+        : takeoverMode === "system_proxy"
+          ? `127.0.0.1:${mainProxyPort}`
+          : `127.0.0.1:${pacPort}/proxy.pac`;
 
   const handleSelect = (page: PageId) => {
     onSelectPage(page);
@@ -130,7 +152,7 @@ export function Sidebar({
         <div className="shrink-0 border-t border-[var(--border-subtle)] p-2">
           <button
             type="button"
-            title={pacActive ? `系统 PAC 已接管 (:${pacPort})` : "系统 PAC 未开启"}
+            title={`${takeoverShortLabel}${pacActive ? "运行中" : "已停用"}`}
             onClick={() => onToggleSysProxy(!pacActive)}
             className={`flex w-full cursor-pointer items-center justify-center rounded-lg py-2 transition-colors ${
               pacActive
@@ -197,42 +219,56 @@ export function Sidebar({
         })}
       </nav>
 
-      {/* Bottom PAC status footer */}
+      {/* Bottom network takeover status footer */}
       <div className="shrink-0 border-t border-[var(--border-subtle)] p-2.5">
         {compactHeight ? (
           <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-muted)] px-2.5 py-1.5">
-            <div className="flex items-center gap-1.5 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => handleSelect("takeover")}
+              title="打开网络接管中心"
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 overflow-hidden text-left hover:text-[var(--primary)]"
+            >
               <StatusDot tone={pacActive ? "success" : "muted"} />
               <span className="truncate text-[11px] font-medium text-[var(--text-primary)]">
-                PAC :{pacPort}
+                {takeoverShortLabel}
               </span>
-            </div>
+            </button>
             <Switch
               size="sm"
               checked={pacActive}
               onChange={onToggleSysProxy}
-              ariaLabel="切换系统 PAC 接管"
+              ariaLabel={`切换${takeoverShortLabel}`}
             />
           </div>
         ) : (
           <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleSelect("takeover")}
+                title="点击切换网络接管模式"
+                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
+              >
                 <StatusDot tone={pacActive ? "success" : "muted"} pulse={pacActive} />
-                <span className="text-xs font-semibold text-[var(--text-primary)]">
-                  {pacActive ? "系统 PAC 运行中" : "系统 PAC 已停用"}
+                <span className="truncate text-xs font-semibold text-[var(--text-primary)] hover:text-[var(--primary)]">
+                  {pacActive ? `${takeoverShortLabel}运行中` : `${takeoverShortLabel}已停用`}
                 </span>
-              </div>
+              </button>
               <Switch
                 size="sm"
                 checked={pacActive}
                 onChange={onToggleSysProxy}
-                ariaLabel="切换系统 PAC 接管"
+                ariaLabel={`切换${takeoverShortLabel}`}
               />
             </div>
-            <p className="mt-1.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
-              127.0.0.1:{pacPort}/proxy.pac
-            </p>
+            <button
+              type="button"
+              onClick={() => handleSelect("takeover")}
+              className="mt-1.5 block w-full cursor-pointer truncate text-left font-mono text-[11px] text-[var(--text-muted)] hover:text-[var(--primary)]"
+            >
+              {takeoverSubText}
+            </button>
           </div>
         )}
       </div>

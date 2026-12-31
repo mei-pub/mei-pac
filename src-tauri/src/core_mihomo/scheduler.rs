@@ -92,6 +92,22 @@ fn matches_keyword_filter(
     }
 }
 
+fn is_node_excluded(channel: &StrategyChannel, node: &UnifiedNode) -> bool {
+    if !matches!(
+        channel.strategy,
+        ChannelStrategy::Fastest { .. } | ChannelStrategy::QuotaFirst { .. }
+    ) {
+        return false;
+    }
+    channel.excluded_nodes.iter().any(|excluded| {
+        let expected = expected_namespaced_name(excluded);
+        node.namespaced_name == expected
+            || (node.subscription_id == excluded.subscription_id
+                && (node.original_name == excluded.node_name
+                    || node.namespaced_name == excluded.node_name))
+    })
+}
+
 fn filter_candidates<'a>(
     channel: &StrategyChannel,
     pool: &'a UnifiedNodePool,
@@ -106,6 +122,7 @@ fn filter_candidates<'a>(
                     &node.original_name,
                     &node.namespaced_name,
                 )
+                && !is_node_excluded(channel, node)
         })
         .collect()
 }
@@ -656,6 +673,11 @@ impl StrategyScheduler {
         self.state.evaluate_now().await
     }
 
+    pub async fn evaluate_cached_now(&self) -> HashMap<String, ChannelRuntimeStatus> {
+        let cached = self.node_delays();
+        self.state.evaluate_with_delays(&cached).await
+    }
+
     pub async fn evaluate_with_delays(
         &self,
         delays: &HashMap<String, u32>,
@@ -754,6 +776,7 @@ mod tests {
             },
             subscription_ids: vec![],
             keyword_filter: None,
+            excluded_nodes: vec![],
         };
 
         // Present -> selects locked node
@@ -841,6 +864,7 @@ mod tests {
             },
             subscription_ids: vec!["a".to_string()],
             keyword_filter: Some("hk".to_string()),
+            excluded_nodes: vec![],
         };
 
         // Current at 120ms, fastest candidate (HK 02) at 95ms, tolerance = 50ms -> 120 <= 95 + 50 -> keep HK 01
@@ -939,6 +963,7 @@ mod tests {
             },
             subscription_ids: vec![],
             keyword_filter: None,
+            excluded_nodes: vec![],
         };
 
         let delays = HashMap::from([
@@ -1065,6 +1090,7 @@ mod tests {
                 },
                 subscription_ids: vec![],
                 keyword_filter: None,
+                excluded_nodes: vec![],
             },
             StrategyChannel {
                 id: "ai_fixed".to_string(),
@@ -1081,6 +1107,7 @@ mod tests {
                 },
                 subscription_ids: vec![],
                 keyword_filter: None,
+                excluded_nodes: vec![],
             },
         ];
 
@@ -1154,6 +1181,7 @@ mod tests {
                 },
                 subscription_ids: vec![],
                 keyword_filter: None,
+                excluded_nodes: vec![],
             },
             StrategyChannel {
                 id: "c2".to_string(),
@@ -1166,6 +1194,7 @@ mod tests {
                 },
                 subscription_ids: vec![],
                 keyword_filter: None,
+                excluded_nodes: vec![],
             },
         ];
         assert_eq!(compute_scheduler_interval_secs(&channels), 60);
@@ -1185,6 +1214,150 @@ mod tests {
         assert_eq!(
             compute_scheduler_interval_secs(&[]),
             DEFAULT_SCHEDULER_INTERVAL_SECS
+        );
+    }
+
+    #[test]
+    fn test_fastest_excludes_specified_nodes() {
+        let pool = build_unified_node_pool(&[make_sub(
+            "a",
+            &["HK 01 (3x)", "HK 02 (1x)", "HK 03 (1x)"],
+            None,
+            None,
+        )]);
+        let delays = HashMap::from([
+            ("sub_a::HK 01 (3x)".to_string(), 25),
+            ("sub_a::HK 02 (1x)".to_string(), 65),
+            ("sub_a::HK 03 (1x)".to_string(), 90),
+        ]);
+
+        let channel = StrategyChannel {
+            id: "fast_daily".to_string(),
+            name: "Fast Daily".to_string(),
+            enabled: true,
+            channel_kind: ChannelKind::MainPort,
+            strategy: ChannelStrategy::Fastest {
+                tolerance_ms: 50,
+                interval_secs: 300,
+            },
+            subscription_ids: vec![],
+            keyword_filter: None,
+            excluded_nodes: vec![NodeRef {
+                subscription_id: "a".to_string(),
+                node_name: "HK 01 (3x)".to_string(),
+            }],
+        };
+
+        // Even if current was the now-excluded fastest node, must switch to HK 02 (1x)
+        assert_eq!(
+            evaluate_channel_target(&channel, &pool, &delays, Some("sub_a::HK 01 (3x)")),
+            ChannelDecision::Selected("sub_a::HK 02 (1x)".to_string())
+        );
+
+        // If all healthy nodes are excluded, return NoHealthyNodes
+        let all_excluded = StrategyChannel {
+            excluded_nodes: vec![
+                NodeRef {
+                    subscription_id: "a".to_string(),
+                    node_name: "HK 01 (3x)".to_string(),
+                },
+                NodeRef {
+                    subscription_id: "a".to_string(),
+                    node_name: "HK 02 (1x)".to_string(),
+                },
+                NodeRef {
+                    subscription_id: "a".to_string(),
+                    node_name: "HK 03 (1x)".to_string(),
+                },
+            ],
+            ..channel
+        };
+        assert_eq!(
+            evaluate_channel_target(&all_excluded, &pool, &delays, None),
+            ChannelDecision::NoHealthyNodes
+        );
+    }
+
+    #[test]
+    fn test_quota_first_excludes_specified_nodes() {
+        let sub_a = make_sub("a", &["A Fast 3x", "A Normal 1x"], None, Some(100.0));
+        let sub_b = make_sub("b", &["B Normal 1x"], None, Some(60.0));
+        let pool = build_unified_node_pool(&[sub_a, sub_b]);
+        let delays = HashMap::from([
+            ("sub_a::A Fast 3x".to_string(), 20),
+            ("sub_a::A Normal 1x".to_string(), 80),
+            ("sub_b::B Normal 1x".to_string(), 40),
+        ]);
+
+        // Exclude fastest node in sub_a -> picks sub_a's next fastest healthy node
+        let channel = StrategyChannel {
+            id: "quota_daily".to_string(),
+            name: "Quota Daily".to_string(),
+            enabled: true,
+            channel_kind: ChannelKind::MainPort,
+            strategy: ChannelStrategy::QuotaFirst {
+                min_remaining_gb: 10.0,
+                interval_secs: 300,
+            },
+            subscription_ids: vec![],
+            keyword_filter: None,
+            excluded_nodes: vec![NodeRef {
+                subscription_id: "a".to_string(),
+                node_name: "A Fast 3x".to_string(),
+            }],
+        };
+        assert_eq!(
+            evaluate_channel_target(&channel, &pool, &delays, None),
+            ChannelDecision::Selected("sub_a::A Normal 1x".to_string())
+        );
+
+        // Exclude all nodes in sub_a -> falls back to next highest quota subscription sub_b
+        let channel_skip_a = StrategyChannel {
+            excluded_nodes: vec![
+                NodeRef {
+                    subscription_id: "a".to_string(),
+                    node_name: "A Fast 3x".to_string(),
+                },
+                NodeRef {
+                    subscription_id: "a".to_string(),
+                    node_name: "A Normal 1x".to_string(),
+                },
+            ],
+            ..channel
+        };
+        assert_eq!(
+            evaluate_channel_target(&channel_skip_a, &pool, &delays, None),
+            ChannelDecision::Selected("sub_b::B Normal 1x".to_string())
+        );
+    }
+
+    #[test]
+    fn test_fixed_ignores_excluded_nodes() {
+        let pool = build_unified_node_pool(&[make_sub("a", &["US 01 (3x)"], None, None)]);
+        let delays = HashMap::from([("sub_a::US 01 (3x)".to_string(), 120)]);
+        let channel = StrategyChannel {
+            id: "fixed_us".to_string(),
+            name: "Fixed US".to_string(),
+            enabled: true,
+            channel_kind: ChannelKind::MainPort,
+            strategy: ChannelStrategy::Fixed {
+                node_ref: NodeRef {
+                    subscription_id: "a".to_string(),
+                    node_name: "US 01 (3x)".to_string(),
+                },
+                block_on_missing: true,
+                fallback_node: None,
+            },
+            subscription_ids: vec![],
+            keyword_filter: None,
+            excluded_nodes: vec![NodeRef {
+                subscription_id: "a".to_string(),
+                node_name: "US 01 (3x)".to_string(),
+            }],
+        };
+        assert_eq!(
+            evaluate_channel_target(&channel, &pool, &delays, None),
+            ChannelDecision::Selected("sub_a::US 01 (3x)".to_string())
         );
     }
 }

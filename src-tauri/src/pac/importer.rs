@@ -119,7 +119,7 @@ fn push_unique(
             Some(net) => net.to_string(),
             None => return,
         },
-        RuleType::UrlPattern => pattern.trim().to_string(),
+        RuleType::UrlPattern | RuleType::ProcessName => pattern.trim().to_string(),
     };
 
     if norm.is_empty() || is_loopback_or_local_pattern(&norm) {

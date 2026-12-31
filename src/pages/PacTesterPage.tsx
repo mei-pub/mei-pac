@@ -36,6 +36,7 @@ const RULE_TYPE_LABELS: Record<RuleType, string> = {
   domain_suffix: "域名后缀",
   ip_cidr: "IP / CIDR",
   url_pattern: "URL 模式",
+  process_name: "进程名",
 };
 
 export function PacTesterPage({

@@ -6,8 +6,11 @@ use ipnet::IpNet;
 use regex::RegexBuilder;
 use serde_json::{json, Map, Value};
 
-use crate::core_mihomo::subscription::UnifiedNodePool;
-use crate::model::{AppGroup, ChannelKind, ListenPolicy, RuleAction, RuleType, StrategyChannel};
+use crate::core_mihomo::subscription::{namespace_name, UnifiedNode, UnifiedNodePool};
+use crate::model::{
+    AppGroup, ChannelKind, ChannelStrategy, ListenPolicy, NodeRef, RuleAction, RuleType,
+    StrategyChannel,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigGenError {
@@ -120,6 +123,56 @@ fn matches_keyword_filter(keyword: Option<&str>, original_name: &str, namespaced
     }
 }
 
+fn find_node_in_pool(pool: &UnifiedNodePool, node_ref: &NodeRef) -> Option<String> {
+    let prefix = format!("sub_{}::", node_ref.subscription_id);
+    let expected = if node_ref.node_name.starts_with(&prefix) {
+        node_ref.node_name.clone()
+    } else {
+        namespace_name(&node_ref.subscription_id, &node_ref.node_name)
+    };
+    pool.nodes
+        .iter()
+        .find(|node| {
+            node.namespaced_name == expected
+                || (node.subscription_id == node_ref.subscription_id
+                    && (node.original_name == node_ref.node_name
+                        || node.namespaced_name == node_ref.node_name))
+        })
+        .map(|node| node.namespaced_name.clone())
+}
+
+fn promote_to_front(list: &mut Vec<String>, target: String) {
+    if let Some(pos) = list.iter().position(|item| item == &target) {
+        if pos > 0 {
+            let item = list.remove(pos);
+            list.insert(0, item);
+        }
+    } else {
+        list.insert(0, target);
+    }
+}
+
+fn is_node_excluded(channel: &StrategyChannel, node: &UnifiedNode) -> bool {
+    if !matches!(
+        channel.strategy,
+        ChannelStrategy::Fastest { .. } | ChannelStrategy::QuotaFirst { .. }
+    ) {
+        return false;
+    }
+    channel.excluded_nodes.iter().any(|excluded| {
+        let prefix = format!("sub_{}::", excluded.subscription_id);
+        let expected = if excluded.node_name.starts_with(&prefix) {
+            excluded.node_name.clone()
+        } else {
+            namespace_name(&excluded.subscription_id, &excluded.node_name)
+        };
+        node.namespaced_name == expected
+            || (node.subscription_id == excluded.subscription_id
+                && (node.original_name == excluded.node_name
+                    || node.namespaced_name == excluded.node_name))
+    })
+}
+
 fn push_unique(bucket: &mut Vec<String>, seen: &mut HashSet<String>, rule: String) {
     if seen.insert(rule.clone()) {
         bucket.push(rule);
@@ -146,6 +199,8 @@ pub struct MihomoExtraOptions {
     pub browser_port: Option<u16>,
     pub browser_listen: ListenPolicy,
     pub browser_groups: Vec<AppGroup>,
+    pub main_fallback_direct: bool,
+    pub force_direct_mode: bool,
 }
 
 impl Default for MihomoExtraOptions {
@@ -158,6 +213,8 @@ impl Default for MihomoExtraOptions {
             browser_port: None,
             browser_listen: ListenPolicy::LoopbackOnly,
             browser_groups: Vec::new(),
+            main_fallback_direct: false,
+            force_direct_mode: false,
         }
     }
 }
@@ -271,8 +328,24 @@ pub fn generate_mihomo_config_with_options(
             "dns".to_string(),
             json!({
                 "enable": true,
-                "enhanced-mode": "fake-ip",
-                "nameserver": ["223.5.5.5", "119.29.29.29"]
+                "enhanced-mode": "redir-host",
+                "default-nameserver": ["system", "223.5.5.5", "119.29.29.29"],
+                "nameserver": [
+                    "system",
+                    "https://dns.alidns.com/dns-query",
+                    "https://doh.pub/dns-query"
+                ]
+            }),
+        );
+        root.insert(
+            "sniffer".to_string(),
+            json!({
+                "enable": true,
+                "parse-pure-ip": true,
+                "sniff": {
+                    "HTTP": { "ports": [80, "8080-8880"] },
+                    "TLS": { "ports": [443, 8443] }
+                }
             }),
         );
     }
@@ -314,11 +387,32 @@ pub fn generate_mihomo_config_with_options(
                         &node.original_name,
                         &node.namespaced_name,
                     )
+                    && !is_node_excluded(ch, node)
             })
             .map(|node| node.namespaced_name.clone())
             .collect();
         // Append REJECT as a selectable member for fixed-node anti-drift blocking.
         member_proxies.push("REJECT".to_string());
+
+        // For Fixed strategy, place the locked node (or fallback / REJECT when missing) at index 0
+        // so Mihomo NEVER defaults to an unrelated or dead node during startup or hot-reload.
+        if let ChannelStrategy::Fixed {
+            node_ref,
+            block_on_missing,
+            fallback_node,
+        } = &ch.strategy
+        {
+            if let Some(locked) = find_node_in_pool(pool, node_ref) {
+                promote_to_front(&mut member_proxies, locked);
+            } else if let Some(fb) = fallback_node
+                .as_ref()
+                .and_then(|f| find_node_in_pool(pool, f))
+            {
+                promote_to_front(&mut member_proxies, fb);
+            } else if *block_on_missing {
+                promote_to_front(&mut member_proxies, "REJECT".to_string());
+            }
+        }
 
         let matched_providers: Vec<String> = pool
             .proxy_providers
@@ -506,6 +600,9 @@ pub fn generate_mihomo_config_with_options(
                             }
                         }
                     }
+                    (_, RuleType::ProcessName) => {
+                        // Browser port rules are host-based; process rules apply at main router layer.
+                    }
                 }
             }
         }
@@ -534,6 +631,20 @@ pub fn generate_mihomo_config_with_options(
     let mut suffix_proxy_rules: Vec<String> = Vec::new();
     let mut ip_proxy_rules: Vec<String> = Vec::new();
     let mut seen_rules: HashSet<String> = HashSet::new();
+
+    if opts.tun_enabled {
+        // Prevent DNS/routing loops with local network filter extensions (e.g. AdGuard for Mac).
+        for proc_name in [
+            "com.adguard.mac.adguard.network-extension",
+            "AdGuard",
+        ] {
+            push_unique(
+                &mut direct_rules,
+                &mut seen_rules,
+                format!("PROCESS-NAME,{proc_name},DIRECT"),
+            );
+        }
+    }
 
     for group in groups.iter().filter(|g| g.enabled) {
         for rule in group.rules.iter().filter(|r| r.enabled) {
@@ -607,6 +718,26 @@ pub fn generate_mihomo_config_with_options(
                         );
                     }
                 }
+                (RuleAction::Direct, RuleType::ProcessName) => {
+                    let proc_name = rule.pattern.trim();
+                    if !proc_name.is_empty() {
+                        push_unique(
+                            &mut direct_rules,
+                            &mut seen_rules,
+                            format!("PROCESS-NAME,{proc_name},DIRECT"),
+                        );
+                    }
+                }
+                (RuleAction::Proxy, RuleType::ProcessName) => {
+                    let proc_name = rule.pattern.trim();
+                    if !proc_name.is_empty() {
+                        push_unique(
+                            &mut exact_proxy_rules,
+                            &mut seen_rules,
+                            format!("PROCESS-NAME,{proc_name},{target}"),
+                        );
+                    }
+                }
                 (_, RuleType::UrlPattern) => {
                     // URL-path patterns are handled at PAC layer and omitted in Mihomo L4 rules.
                 }
@@ -623,11 +754,18 @@ pub fn generate_mihomo_config_with_options(
             + 1,
     );
     rules.extend(browser_rules);
-    rules.extend(direct_rules);
-    rules.extend(exact_proxy_rules);
-    rules.extend(suffix_proxy_rules);
-    rules.extend(ip_proxy_rules);
-    rules.push(format!("MATCH,{default_target}"));
+    if !opts.force_direct_mode {
+        rules.extend(direct_rules);
+        rules.extend(exact_proxy_rules);
+        rules.extend(suffix_proxy_rules);
+        rules.extend(ip_proxy_rules);
+    }
+    let final_match_target = if opts.force_direct_mode || opts.main_fallback_direct {
+        "DIRECT"
+    } else {
+        default_target.as_str()
+    };
+    rules.push(format!("MATCH,{final_match_target}"));
 
     root.insert("rules".to_string(), json!(rules));
 
@@ -728,6 +866,7 @@ mod tests {
                 },
                 subscription_ids: vec![],
                 keyword_filter: None,
+                excluded_nodes: vec![],
             },
             StrategyChannel {
                 id: "ai_fixed".to_string(),
@@ -749,6 +888,7 @@ mod tests {
                 },
                 subscription_ids: vec!["a".to_string()],
                 keyword_filter: Some("US".to_string()),
+                excluded_nodes: vec![],
             },
             StrategyChannel {
                 id: "disabled_ch".to_string(),
@@ -764,6 +904,7 @@ mod tests {
                 },
                 subscription_ids: vec![],
                 keyword_filter: None,
+                excluded_nodes: vec![],
             },
         ];
 
@@ -958,6 +1099,7 @@ mod tests {
                 },
                 subscription_ids: vec![],
                 keyword_filter: None,
+                excluded_nodes: vec![],
             },
             StrategyChannel {
                 id: "c2".to_string(),
@@ -973,6 +1115,7 @@ mod tests {
                 },
                 subscription_ids: vec![],
                 keyword_filter: None,
+                excluded_nodes: vec![],
             },
         ];
 
@@ -1003,6 +1146,7 @@ mod tests {
             },
             subscription_ids: vec![],
             keyword_filter: None,
+            excluded_nodes: vec![],
         }];
 
         let err2 = generate_mihomo_config(
@@ -1107,7 +1251,8 @@ mod tests {
             .collect();
         assert_eq!(hijack, vec!["any:53"]);
         assert_eq!(parsed["dns"]["enable"].as_bool(), Some(true));
-        assert_eq!(parsed["dns"]["enhanced-mode"].as_str(), Some("fake-ip"));
+        assert_eq!(parsed["dns"]["enhanced-mode"].as_str(), Some("redir-host"));
+        assert_eq!(parsed["sniffer"]["enable"].as_bool(), Some(true));
     }
 
     #[test]
@@ -1125,6 +1270,7 @@ mod tests {
                 },
                 subscription_ids: vec![],
                 keyword_filter: None,
+                excluded_nodes: vec![],
             },
             StrategyChannel {
                 id: "br_daily".to_string(),
@@ -1137,6 +1283,7 @@ mod tests {
                 },
                 subscription_ids: vec![],
                 keyword_filter: None,
+                excluded_nodes: vec![],
             },
             StrategyChannel {
                 id: "br_ai".to_string(),
@@ -1153,6 +1300,7 @@ mod tests {
                 },
                 subscription_ids: vec!["a".to_string()],
                 keyword_filter: Some("US".to_string()),
+                excluded_nodes: vec![],
             },
         ];
 
@@ -1261,5 +1409,378 @@ mod tests {
         )
         .expect_err("browser port colliding with main port must fail");
         assert_eq!(err, ConfigGenError::DuplicatePort(17890));
+    }
+
+    #[test]
+    fn test_config_gen_excludes_nodes_for_fastest_and_quota_first() {
+        let pool = sample_pool();
+        let channels = vec![
+            StrategyChannel {
+                id: "fast".to_string(),
+                name: "Fast".to_string(),
+                enabled: true,
+                channel_kind: ChannelKind::MainPort,
+                strategy: ChannelStrategy::Fastest {
+                    tolerance_ms: 50,
+                    interval_secs: 300,
+                },
+                subscription_ids: vec![],
+                keyword_filter: None,
+                excluded_nodes: vec![NodeRef {
+                    subscription_id: "a".to_string(),
+                    node_name: "HK 01".to_string(),
+                }],
+            },
+            StrategyChannel {
+                id: "quota".to_string(),
+                name: "Quota".to_string(),
+                enabled: true,
+                channel_kind: ChannelKind::MainPort,
+                strategy: ChannelStrategy::QuotaFirst {
+                    min_remaining_gb: 10.0,
+                    interval_secs: 300,
+                },
+                subscription_ids: vec![],
+                keyword_filter: None,
+                excluded_nodes: vec![NodeRef {
+                    subscription_id: "b".to_string(),
+                    node_name: "JP 01".to_string(),
+                }],
+            },
+            StrategyChannel {
+                id: "fixed".to_string(),
+                name: "Fixed".to_string(),
+                enabled: true,
+                channel_kind: ChannelKind::MainPort,
+                strategy: ChannelStrategy::Fixed {
+                    node_ref: NodeRef {
+                        subscription_id: "a".to_string(),
+                        node_name: "HK 01".to_string(),
+                    },
+                    block_on_missing: true,
+                    fallback_node: None,
+                },
+                subscription_ids: vec![],
+                keyword_filter: None,
+                excluded_nodes: vec![NodeRef {
+                    subscription_id: "a".to_string(),
+                    node_name: "HK 01".to_string(),
+                }],
+            },
+        ];
+
+        let yaml_str = generate_mihomo_config(
+            &pool,
+            &channels,
+            &[],
+            17890,
+            ListenPolicy::LoopbackOnly,
+            19090,
+            "secret-excl",
+        )
+        .expect("should generate config with excluded nodes");
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml_str).unwrap();
+        let groups = parsed["proxy-groups"].as_sequence().unwrap();
+
+        let proxies_of = |name: &str| -> Vec<String> {
+            groups
+                .iter()
+                .find(|g| g["name"].as_str() == Some(name))
+                .unwrap()["proxies"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        };
+
+        let fast_proxies = proxies_of("ch_fast");
+        assert!(!fast_proxies.contains(&"sub_a::HK 01".to_string()));
+        assert!(fast_proxies.contains(&"sub_a::US 01".to_string()));
+        assert!(fast_proxies.contains(&"sub_b::JP 01".to_string()));
+
+        let quota_proxies = proxies_of("ch_quota");
+        assert!(!quota_proxies.contains(&"sub_b::JP 01".to_string()));
+        assert!(quota_proxies.contains(&"sub_a::HK 01".to_string()));
+
+        let fixed_proxies = proxies_of("ch_fixed");
+        assert!(fixed_proxies.contains(&"sub_a::HK 01".to_string()));
+        assert_eq!(fixed_proxies.first().map(String::as_str), Some("sub_a::HK 01"));
+    }
+
+    #[test]
+    fn test_config_gen_fixed_strategy_places_locked_node_or_reject_first() {
+        let pool = sample_pool();
+        let channels = vec![
+            StrategyChannel {
+                id: "fixed_jp".to_string(),
+                name: "Fixed JP".to_string(),
+                enabled: true,
+                channel_kind: ChannelKind::StandalonePort {
+                    port: 17892,
+                    listen_policy: None,
+                },
+                strategy: ChannelStrategy::Fixed {
+                    node_ref: NodeRef {
+                        subscription_id: "b".to_string(),
+                        node_name: "JP 01".to_string(),
+                    },
+                    block_on_missing: true,
+                    fallback_node: None,
+                },
+                subscription_ids: vec![],
+                keyword_filter: None,
+                excluded_nodes: vec![],
+            },
+            StrategyChannel {
+                id: "fixed_missing".to_string(),
+                name: "Fixed Missing".to_string(),
+                enabled: true,
+                channel_kind: ChannelKind::MainPort,
+                strategy: ChannelStrategy::Fixed {
+                    node_ref: NodeRef {
+                        subscription_id: "b".to_string(),
+                        node_name: "NON_EXISTENT".to_string(),
+                    },
+                    block_on_missing: true,
+                    fallback_node: None,
+                },
+                subscription_ids: vec![],
+                keyword_filter: None,
+                excluded_nodes: vec![],
+            },
+        ];
+
+        let yaml_str = generate_mihomo_config(
+            &pool,
+            &channels,
+            &[],
+            17890,
+            ListenPolicy::LoopbackOnly,
+            19090,
+            "secret-fixed-first",
+        )
+        .expect("should generate config");
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml_str).unwrap();
+        let groups = parsed["proxy-groups"].as_sequence().unwrap();
+
+        let first_of = |name: &str| -> Option<String> {
+            groups
+                .iter()
+                .find(|g| g["name"].as_str() == Some(name))
+                .and_then(|g| g["proxies"].as_sequence())
+                .and_then(|seq| seq.first())
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        };
+
+        assert_eq!(first_of("ch_fixed_jp").as_deref(), Some("sub_b::JP 01"));
+        assert_eq!(first_of("ch_fixed_missing").as_deref(), Some("REJECT"));
+    }
+
+    #[test]
+    fn test_config_gen_whitelist_fallback_direct_for_system_proxy_and_direct_mode() {
+        let pool = sample_pool();
+        let channels = vec![StrategyChannel {
+            id: "fast".to_string(),
+            name: "Fast".to_string(),
+            enabled: true,
+            channel_kind: ChannelKind::MainPort,
+            strategy: ChannelStrategy::Fastest {
+                tolerance_ms: 50,
+                interval_secs: 300,
+            },
+            subscription_ids: vec![],
+            keyword_filter: None,
+            excluded_nodes: vec![],
+        }];
+        let groups = vec![AppGroup {
+            id: "ai".to_string(),
+            name: "AI".to_string(),
+            category: "ai".to_string(),
+            icon: None,
+            enabled: true,
+            is_preset: false,
+            target_id: None,
+            rules: vec![RuleItem {
+                id: "r1".to_string(),
+                rule_type: RuleType::DomainSuffix,
+                pattern: "google.com".to_string(),
+                action: RuleAction::Proxy,
+                enabled: true,
+                target_id: None,
+                source: RuleSource::Manual,
+                note: None,
+            }],
+        }];
+
+        // SystemProxy + Whitelist -> whitelisted domain goes to proxy, unmatched falls back to DIRECT
+        let whitelist_opts = MihomoExtraOptions {
+            main_fallback_direct: true,
+            force_direct_mode: false,
+            ..Default::default()
+        };
+        let yaml_wl = generate_mihomo_config_with_options(
+            &pool,
+            &channels,
+            &groups,
+            17890,
+            ListenPolicy::LoopbackOnly,
+            19090,
+            "secret-wl",
+            &whitelist_opts,
+        )
+        .unwrap();
+        let parsed_wl: serde_yaml::Value = serde_yaml::from_str(&yaml_wl).unwrap();
+        let rules_wl: Vec<&str> = parsed_wl["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(rules_wl, vec!["DOMAIN-SUFFIX,google.com,ch_fast", "MATCH,DIRECT"]);
+
+        // Direct mode -> skips main proxy rules and matches DIRECT
+        let direct_opts = MihomoExtraOptions {
+            main_fallback_direct: true,
+            force_direct_mode: true,
+            ..Default::default()
+        };
+        let yaml_dir = generate_mihomo_config_with_options(
+            &pool,
+            &channels,
+            &groups,
+            17890,
+            ListenPolicy::LoopbackOnly,
+            19090,
+            "secret-dir",
+            &direct_opts,
+        )
+        .unwrap();
+        let parsed_dir: serde_yaml::Value = serde_yaml::from_str(&yaml_dir).unwrap();
+        let rules_dir: Vec<&str> = parsed_dir["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(rules_dir, vec!["MATCH,DIRECT"]);
+    }
+
+    #[test]
+    fn test_config_gen_emits_process_name_rules() {
+        let pool = sample_pool();
+        let channels = vec![StrategyChannel {
+            id: "jp_fixed".to_string(),
+            name: "JP Fixed".to_string(),
+            enabled: true,
+            channel_kind: ChannelKind::MainPort,
+            strategy: ChannelStrategy::Fixed {
+                node_ref: NodeRef {
+                    subscription_id: "b".to_string(),
+                    node_name: "JP 01".to_string(),
+                },
+                block_on_missing: true,
+                fallback_node: None,
+            },
+            subscription_ids: vec![],
+            keyword_filter: None,
+            excluded_nodes: vec![],
+        }];
+        let groups = vec![AppGroup {
+            id: "desktop_apps".to_string(),
+            name: "桌面应用".to_string(),
+            category: "apps".to_string(),
+            icon: None,
+            enabled: true,
+            is_preset: false,
+            target_id: Some("jp_fixed".to_string()),
+            rules: vec![
+                RuleItem {
+                    id: "p1".to_string(),
+                    rule_type: RuleType::ProcessName,
+                    pattern: "agy".to_string(),
+                    action: RuleAction::Proxy,
+                    enabled: true,
+                    target_id: None,
+                    source: RuleSource::Manual,
+                    note: None,
+                },
+                RuleItem {
+                    id: "p2".to_string(),
+                    rule_type: RuleType::ProcessName,
+                    pattern: "WeChat".to_string(),
+                    action: RuleAction::Direct,
+                    enabled: true,
+                    target_id: None,
+                    source: RuleSource::Manual,
+                    note: None,
+                },
+            ],
+        }];
+        let opts = MihomoExtraOptions {
+            main_fallback_direct: true,
+            ..Default::default()
+        };
+        let yaml = generate_mihomo_config_with_options(
+            &pool,
+            &channels,
+            &groups,
+            17890,
+            ListenPolicy::LoopbackOnly,
+            19090,
+            "secret-proc",
+            &opts,
+        )
+        .unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        let rules: Vec<&str> = parsed["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(
+            rules,
+            vec![
+                "PROCESS-NAME,WeChat,DIRECT",
+                "PROCESS-NAME,agy,ch_jp_fixed",
+                "MATCH,DIRECT",
+            ]
+        );
+    }
+
+    #[test]
+    fn tun_mode_bypasses_adguard_network_extension_and_uses_doh() {
+        let pool = sample_pool();
+        let channels = vec![];
+        let groups = vec![];
+        let opts = MihomoExtraOptions {
+            tun_enabled: true,
+            tun_dns_hijack: false,
+            main_fallback_direct: true,
+            ..Default::default()
+        };
+        let yaml = generate_mihomo_config_with_options(
+            &pool,
+            &channels,
+            &groups,
+            17890,
+            ListenPolicy::LoopbackOnly,
+            19090,
+            "secret-tun-adguard",
+            &opts,
+        )
+        .unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        assert!(parsed["tun"]["dns-hijack"].is_null());
+        let rules: Vec<&str> = parsed["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(rules.contains(&"PROCESS-NAME,com.adguard.mac.adguard.network-extension,DIRECT"));
+        assert!(rules.contains(&"PROCESS-NAME,AdGuard,DIRECT"));
     }
 }

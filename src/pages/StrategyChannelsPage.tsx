@@ -16,6 +16,9 @@ import {
   Compass,
   CopyPlus,
   Layers,
+  Search,
+  X,
+  Ban,
 } from "lucide-react";
 import type {
   AppGroup,
@@ -25,6 +28,7 @@ import type {
   ChannelStrategy,
   ChannelsTab,
   ListenPolicy,
+  NodeRef,
   RuleAction,
   RuleType,
   StrategyChannel,
@@ -80,6 +84,25 @@ interface ChannelDraft {
   fallbackNodeName: string;
   subscriptionIds: string[];
   keywordFilter: string;
+  excludedNodes: NodeRef[];
+}
+
+function nodeRefKey(ref: NodeRef): string {
+  return `${ref.subscription_id}::${ref.node_name}`;
+}
+
+function matchesKeyword(keyword: string, originalName: string, namespacedName: string): boolean {
+  const kw = keyword.trim();
+  if (!kw) return true;
+  try {
+    const re = new RegExp(kw, "i");
+    return re.test(originalName) || re.test(namespacedName);
+  } catch {
+    const lower = kw.toLowerCase();
+    return (
+      originalName.toLowerCase().includes(lower) || namespacedName.toLowerCase().includes(lower)
+    );
+  }
 }
 
 export function StrategyChannelsPage({
@@ -129,6 +152,7 @@ export function StrategyChannelsPage({
 
   const [modalOpen, setModalOpen] = useState(false);
   const [draft, setDraft] = useState<ChannelDraft | null>(null);
+  const [excludeSearch, setExcludeSearch] = useState("");
   const [savingDraft, setSavingDraft] = useState(false);
 
   const mainChannels = channels.filter((c) => c.channel_kind.type === "main_port");
@@ -163,7 +187,9 @@ export function StrategyChannelsPage({
       fallbackNodeName: "",
       subscriptionIds: [],
       keywordFilter: "",
+      excludedNodes: [],
     });
+    setExcludeSearch("");
     setModalOpen(true);
   };
 
@@ -195,7 +221,9 @@ export function StrategyChannelsPage({
       fallbackNodeName: st.type === "fixed" && st.fallback_node ? st.fallback_node.node_name : "",
       subscriptionIds: [...ch.subscription_ids],
       keywordFilter: ch.keyword_filter ?? "",
+      excludedNodes: [...(ch.excluded_nodes ?? [])],
     });
+    setExcludeSearch("");
     setModalOpen(true);
   };
 
@@ -376,6 +404,7 @@ export function StrategyChannelsPage({
       strategy,
       subscription_ids: draft.subscriptionIds,
       keyword_filter: draft.keywordFilter.trim() || null,
+      excluded_nodes: draft.strategyType === "fixed" ? [] : draft.excludedNodes,
     };
 
     setSavingDraft(true);
@@ -416,6 +445,18 @@ export function StrategyChannelsPage({
       subscriptionIds: exists
         ? draft.subscriptionIds.filter((id) => id !== subId)
         : [...draft.subscriptionIds, subId],
+    });
+  };
+
+  const toggleDraftExcludedNode = (ref: NodeRef) => {
+    if (!draft) return;
+    const key = nodeRefKey(ref);
+    const exists = draft.excludedNodes.some((item) => nodeRefKey(item) === key);
+    setDraft({
+      ...draft,
+      excludedNodes: exists
+        ? draft.excludedNodes.filter((item) => nodeRefKey(item) !== key)
+        : [...draft.excludedNodes, ref],
     });
   };
 
@@ -571,6 +612,10 @@ export function StrategyChannelsPage({
               <Badge tone="muted">全部订阅节点池</Badge>
             )}
             {ch.keyword_filter && <Badge tone="primary">过滤: {ch.keyword_filter}</Badge>}
+            {(ch.strategy.type === "fastest" || ch.strategy.type === "quota_first") &&
+              (ch.excluded_nodes?.length ?? 0) > 0 && (
+                <Badge tone="warning">排除 {ch.excluded_nodes!.length} 节点</Badge>
+              )}
             {scheduleInterval != null && (
               <span className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-app)] px-2 py-0.5 text-[11px] text-[var(--text-muted)]">
                 <Clock className="h-3 w-3" strokeWidth={1.75} />
@@ -1390,6 +1435,140 @@ export function StrategyChannelsPage({
                 className="app-input w-full rounded-lg px-3 py-2 font-mono"
               />
             </div>
+
+            {/* Excluded Nodes Selector (Fastest / QuotaFirst only) */}
+            {(draft.strategyType === "fastest" || draft.strategyType === "quota_first") && (() => {
+              const excludedKeys = new Set(draft.excludedNodes.map(nodeRefKey));
+              const query = excludeSearch.trim().toLowerCase();
+              const eligibleNodes = nodes.filter(
+                (n) =>
+                  (draft.subscriptionIds.length === 0 ||
+                    draft.subscriptionIds.includes(n.subscription_id)) &&
+                  matchesKeyword(draft.keywordFilter, n.original_name, n.namespaced_name),
+              );
+              const visibleNodes = query
+                ? eligibleNodes.filter(
+                    (n) =>
+                      n.original_name.toLowerCase().includes(query) ||
+                      n.subscription_name.toLowerCase().includes(query),
+                  )
+                : eligibleNodes;
+
+              return (
+                <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <Ban className="h-3.5 w-3.5 text-[var(--warning)]" strokeWidth={1.75} />
+                      <label className="font-medium text-[var(--text-secondary)]">
+                        排除特定节点（如高计费倍率节点，不参与自动选优）
+                      </label>
+                      {draft.excludedNodes.length > 0 && (
+                        <Badge tone="warning">{draft.excludedNodes.length}</Badge>
+                      )}
+                    </div>
+                    {draft.excludedNodes.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setDraft({ ...draft, excludedNodes: [] })}
+                        className="cursor-pointer text-[11px] text-[var(--primary)] hover:underline"
+                      >
+                        清空排除
+                      </button>
+                    )}
+                  </div>
+
+                  {draft.excludedNodes.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {draft.excludedNodes.map((ref) => {
+                        const subName =
+                          subscriptions.find((s) => s.id === ref.subscription_id)?.name ??
+                          ref.subscription_id;
+                        return (
+                          <span
+                            key={nodeRefKey(ref)}
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--warning)]/40 bg-[var(--warning-soft)] px-2 py-0.5 text-[11px] text-[var(--warning)]"
+                          >
+                            <span className="max-w-[180px] truncate">
+                              [{subName}] {ref.node_name}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => toggleDraftExcludedNode(ref)}
+                              className="cursor-pointer rounded p-0.5 hover:bg-[var(--warning)]/15"
+                              aria-label={`取消排除 ${ref.node_name}`}
+                            >
+                              <X className="h-3 w-3" strokeWidth={2} />
+                            </button>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="relative">
+                    <Search
+                      className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
+                      strokeWidth={1.75}
+                    />
+                    <input
+                      type="text"
+                      value={excludeSearch}
+                      onChange={(e) => setExcludeSearch(e.target.value)}
+                      placeholder={`搜索候选节点（当前共 ${eligibleNodes.length} 个）...`}
+                      className="app-input w-full rounded-lg py-1.5 pl-8 pr-3 text-xs"
+                    />
+                  </div>
+
+                  {visibleNodes.length === 0 ? (
+                    <p className="py-2 text-center text-[11px] text-[var(--text-muted)]">
+                      {eligibleNodes.length === 0
+                        ? "当前订阅与关键词条件下暂无候选节点"
+                        : "未找到匹配的候选节点"}
+                    </p>
+                  ) : (
+                    <div className="max-h-40 space-y-1 overflow-y-auto pr-1">
+                      {visibleNodes.map((n) => {
+                        const ref: NodeRef = {
+                          subscription_id: n.subscription_id,
+                          node_name: n.original_name,
+                        };
+                        const excluded = excludedKeys.has(nodeRefKey(ref));
+                        return (
+                          <label
+                            key={n.namespaced_name}
+                            className={`flex cursor-pointer items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px] transition-colors ${
+                              excluded
+                                ? "border-[var(--warning)]/50 bg-[var(--warning-soft)]/60 text-[var(--text-primary)]"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={excluded}
+                                onChange={() => toggleDraftExcludedNode(ref)}
+                                className="h-3.5 w-3.5 shrink-0 accent-[var(--warning)]"
+                              />
+                              <span
+                                className={`truncate font-mono ${excluded ? "line-through opacity-75" : ""}`}
+                              >
+                                {n.original_name}
+                              </span>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
+                              <span className="max-w-[90px] truncate">{n.subscription_name}</span>
+                              {n.delay_ms != null && (
+                                <Badge tone={delayTone(n.delay_ms)}>{n.delay_ms}ms</Badge>
+                              )}
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
       </Modal>

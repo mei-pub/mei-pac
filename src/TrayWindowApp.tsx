@@ -8,9 +8,11 @@ import type {
   ChannelsTab,
   DiscoveryMode,
   MihomoRuntimeStatus,
+  NetworkTakeoverMode,
   PageId,
   ProxyMode,
   SubscriptionSummaryWithRaw,
+  TunDnsConflictInfo,
 } from "./types/ipc";
 import { TrayPopover } from "./components/TrayPopover";
 
@@ -26,6 +28,10 @@ export default function TrayWindowApp() {
   const [mihomoStatus, setMihomoStatus] = useState<MihomoRuntimeStatus | null>(null);
   const [channelStatuses, setChannelStatuses] = useState<Record<string, ChannelRuntimeStatus>>({});
   const [subscriptions, setSubscriptions] = useState<SubscriptionSummaryWithRaw[]>([]);
+  const [tunDnsPrompt, setTunDnsPrompt] = useState<{
+    conflict: TunDnsConflictInfo;
+    kind: "enable_takeover" | "switch_to_tun_active";
+  } | null>(null);
 
   const loadData = useCallback(async () => {
     try {
@@ -112,9 +118,81 @@ export default function TrayWindowApp() {
   };
 
   const handleToggleSysProxy = async (enabled: boolean) => {
+    if (
+      enabled &&
+      hasEmbeddedCore &&
+      snapshot &&
+      snapshot.state.settings.network_takeover_mode === "tun" &&
+      (snapshot.state.settings.tun_dns_hijack ?? true)
+    ) {
+      try {
+        const conflict = await api.detectTunDnsConflict();
+        if (conflict.has_conflict) {
+          setTunDnsPrompt({ conflict, kind: "enable_takeover" });
+          return;
+        }
+      } catch {
+        // ignore
+      }
+    }
     try {
       const next = await api.setSysproxyEnabled(enabled);
       setSnapshot(next);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleChangeTakeoverMode = async (mode: NetworkTakeoverMode) => {
+    if (!snapshot) return;
+    if (
+      mode === "tun" &&
+      hasEmbeddedCore &&
+      snapshot.sysproxy_status.kind !== "inactive" &&
+      (snapshot.state.settings.tun_dns_hijack ?? true)
+    ) {
+      try {
+        const conflict = await api.detectTunDnsConflict();
+        if (conflict.has_conflict) {
+          setTunDnsPrompt({ conflict, kind: "switch_to_tun_active" });
+          return;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      const next = await api.saveSettings({
+        ...snapshot.state.settings,
+        network_takeover_mode: mode,
+      });
+      setSnapshot(next);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleResolveTunDnsConflict = async (
+    choice: "disable_and_enable" | "keep_and_enable" | "cancel",
+  ) => {
+    if (!snapshot || !tunDnsPrompt) return;
+    const promptKind = tunDnsPrompt.kind;
+    setTunDnsPrompt(null);
+    if (choice === "cancel") return;
+
+    try {
+      if (choice === "disable_and_enable" || promptKind === "switch_to_tun_active") {
+        const next = await api.saveSettings({
+          ...snapshot.state.settings,
+          ...(choice === "disable_and_enable" ? { tun_dns_hijack: false } : {}),
+          ...(promptKind === "switch_to_tun_active" ? { network_takeover_mode: "tun" } : {}),
+        });
+        setSnapshot(next);
+      }
+      if (promptKind === "enable_takeover") {
+        const enabledSnap = await api.setSysproxyEnabled(true);
+        setSnapshot(enabledSnap);
+      }
     } catch {
       // ignore
     }
@@ -201,6 +279,9 @@ export default function TrayWindowApp() {
       subscriptions={subscriptions}
       onSetMode={handleSetMode}
       onToggleSysProxy={handleToggleSysProxy}
+      onChangeTakeoverMode={handleChangeTakeoverMode}
+      tunDnsConflictPrompt={tunDnsPrompt?.conflict ?? null}
+      onResolveTunDnsConflict={handleResolveTunDnsConflict}
       onToggleAutostart={handleToggleAutostart}
       onStartDiscovery={handleStartDiscovery}
       onCopyPacUrl={handleCopyPacUrl}

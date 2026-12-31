@@ -22,6 +22,7 @@ pub enum RuleType {
     DomainSuffix,
     IpCidr,
     UrlPattern,
+    ProcessName,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]

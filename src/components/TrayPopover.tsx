@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   Check,
   LayoutDashboard,
+  Network,
   Power,
   X,
   Compass,
@@ -22,9 +23,11 @@ import {
   type ChannelsTab,
   type DiscoveryMode,
   type MihomoRuntimeStatus,
+  type NetworkTakeoverMode,
   type PageId,
   type ProxyMode,
   type SubscriptionSummaryWithRaw,
+  type TunDnsConflictInfo,
 } from "../types/ipc";
 import { ModeSwitchBar } from "./ModeSwitchBar";
 import {
@@ -51,6 +54,9 @@ interface TrayPopoverProps {
   subscriptions: SubscriptionSummaryWithRaw[];
   onSetMode: (mode: ProxyMode) => void;
   onToggleSysProxy: (enabled: boolean) => void;
+  onChangeTakeoverMode?: (mode: NetworkTakeoverMode) => void;
+  tunDnsConflictPrompt?: TunDnsConflictInfo | null;
+  onResolveTunDnsConflict?: (choice: "disable_and_enable" | "keep_and_enable" | "cancel") => void;
   onToggleAutostart: (enabled: boolean) => void;
   onStartDiscovery: (mode: DiscoveryMode) => void;
   onCopyPacUrl: () => void;
@@ -73,6 +79,9 @@ export function TrayPopover({
   subscriptions,
   onSetMode,
   onToggleSysProxy,
+  onChangeTakeoverMode,
+  tunDnsConflictPrompt,
+  onResolveTunDnsConflict,
   onToggleAutostart,
   onStartDiscovery,
   onCopyPacUrl,
@@ -284,6 +293,21 @@ export function TrayPopover({
             <span className="truncate">运行日志</span>
           </button>
         );
+      case "open_takeover":
+        return (
+          <button
+            key={id}
+            type="button"
+            onClick={() => {
+              onNavigate("takeover");
+              onClose();
+            }}
+            className="btn-secondary flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium"
+          >
+            <Network className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" strokeWidth={1.75} />
+            <span className="truncate">网络接管</span>
+          </button>
+        );
       default:
         return null;
     }
@@ -328,25 +352,116 @@ export function TrayPopover({
       </div>
 
       <div className={standalone ? "space-y-2.5 p-3" : "min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3"}>
-        {/* System PAC + Mode Switch */}
-        <div className="flex items-center justify-between rounded-lg bg-[var(--bg-app)] px-3 py-1.5">
-          <div className="flex items-center gap-2">
-            <Power
-              className={`h-3.5 w-3.5 ${pacActive ? "text-[var(--success)]" : "text-[var(--text-muted)]"}`}
-              strokeWidth={1.75}
-            />
-            <span className="text-xs font-medium text-[var(--text-primary)]">
-              {snapshot.state.settings.network_takeover_mode === "system_proxy"
-                ? "系统代理接管"
-                : "系统 PAC 接管"}
-            </span>
+        {/* Network Takeover Switch + Mode Selector */}
+        <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <Power
+                className={`h-3.5 w-3.5 shrink-0 ${pacActive ? "text-[var(--success)]" : "text-[var(--text-muted)]"}`}
+                strokeWidth={1.75}
+              />
+              <span className="truncate text-xs font-medium text-[var(--text-primary)]">
+                {snapshot.state.settings.network_takeover_mode === "tun"
+                  ? "透明接管 (TUN)"
+                  : snapshot.state.settings.network_takeover_mode === "transparent_proxy"
+                    ? "透明代理扩展"
+                    : snapshot.state.settings.network_takeover_mode === "system_proxy"
+                      ? "系统代理直连"
+                      : "系统 PAC 接管"}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  onNavigate("takeover");
+                  onClose();
+                }}
+                className="cursor-pointer text-[10.5px] font-medium text-[var(--primary)] hover:underline"
+              >
+                接管中心
+              </button>
+              <Switch
+                size="sm"
+                checked={pacActive}
+                onChange={onToggleSysProxy}
+                ariaLabel="网络接管开关"
+              />
+            </div>
           </div>
-          <Switch
-            size="sm"
-            checked={pacActive}
-            onChange={onToggleSysProxy}
-            ariaLabel="系统代理接管开关"
-          />
+
+          {onChangeTakeoverMode && (
+            <div
+              className={`grid gap-1 rounded-md bg-[var(--bg-muted)] p-0.5 text-[10.5px] ${
+                hasEmbeddedCore ? "grid-cols-4" : "grid-cols-2"
+              }`}
+            >
+              {(
+                [
+                  { id: "pac", label: "PAC" },
+                  { id: "system_proxy", label: "系统代理" },
+                  ...(hasEmbeddedCore
+                    ? [
+                        { id: "tun", label: "TUN" },
+                        { id: "transparent_proxy", label: "透明扩展" },
+                      ]
+                    : []),
+                ] as { id: NetworkTakeoverMode; label: string }[]
+              ).map((opt) => {
+                const active = (snapshot.state.settings.network_takeover_mode ?? "pac") === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onChangeTakeoverMode(opt.id)}
+                    className={`cursor-pointer truncate rounded px-1.5 py-1 font-medium transition-colors ${
+                      active
+                        ? "bg-[var(--bg-surface)] text-[var(--primary)] shadow-xs"
+                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {tunDnsConflictPrompt && onResolveTunDnsConflict && (
+            <div className="space-y-1.5 rounded-lg border border-[var(--warning)]/40 bg-[var(--warning-soft)] p-2 text-[11px]">
+              <div className="flex items-start gap-1.5">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--warning)]" strokeWidth={1.8} />
+                <p className="leading-snug text-[var(--text-primary)]">
+                  {tunDnsConflictPrompt.detected_apps.length > 0
+                    ? `检测到 ${tunDnsConflictPrompt.detected_apps.join("、")} 可能与 TUN DNS 劫持冲突。`
+                    : "检测到本机回环 DNS 可能与 TUN DNS 劫持冲突。"}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onResolveTunDnsConflict("disable_and_enable")}
+                  className="btn-primary flex-1 cursor-pointer rounded-md px-2 py-1 text-[10.5px] font-medium"
+                >
+                  关闭劫持并开启（推荐）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onResolveTunDnsConflict("keep_and_enable")}
+                  className="btn-secondary cursor-pointer rounded-md px-2 py-1 text-[10.5px] font-medium"
+                >
+                  仍开启
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onResolveTunDnsConflict("cancel")}
+                  className="btn-secondary cursor-pointer rounded-md px-2 py-1 text-[10.5px] text-[var(--text-muted)]"
+                >
+                  取消
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="flex justify-center">

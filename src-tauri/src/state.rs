@@ -34,10 +34,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "core-mihomo")]
 use crate::core_mihomo::{
-    build_unified_node_pool, compute_scheduler_interval_secs, generate_controller_secret,
-    generate_mihomo_config_with_options, ChannelRuntimeStatus, MihomoController,
-    MihomoExtraOptions, SchedulerConfig, StrategyScheduler, SubscriptionRecord,
-    SubscriptionUserinfo, UnifiedNodePool,
+    build_tun_elevation_status, build_unified_node_pool, check_transparent_proxy_status,
+    compute_scheduler_interval_secs, generate_controller_secret,
+    generate_mihomo_config_with_options, install_persistent_tun_auth, revoke_persistent_tun_auth,
+    ChannelRuntimeStatus,
+    MihomoController, MihomoExtraOptions, SchedulerConfig, StrategyScheduler, SubscriptionRecord,
+    SubscriptionUserinfo, TransparentProxyStatus, TunElevationStatus, UnifiedNodePool,
 };
 #[cfg(feature = "core-mihomo")]
 use std::collections::{HashMap, VecDeque};
@@ -297,16 +299,30 @@ pub struct UnifiedNodeInfo {
 }
 
 #[cfg(feature = "core-mihomo")]
-pub fn mihomo_extra_options(state: &PersistedState) -> MihomoExtraOptions {
+pub fn mihomo_extra_options_with_tun(
+    state: &PersistedState,
+    tun_active: bool,
+) -> MihomoExtraOptions {
+    let force_direct_mode = state.proxy_mode == ProxyMode::Direct;
+    let main_fallback_direct = force_direct_mode
+        || (state.proxy_mode == ProxyMode::Whitelist
+            && (state.settings.network_takeover_mode != NetworkTakeoverMode::Pac || tun_active));
     MihomoExtraOptions {
-        tun_enabled: state.settings.tun_enabled,
+        tun_enabled: tun_active,
         tun_stack: state.settings.tun_stack.clone(),
         tun_dns_hijack: state.settings.tun_dns_hijack,
         ipv6_enabled: state.settings.ipv6_enabled,
         browser_port: Some(state.settings.browser_proxy_port),
         browser_listen: state.settings.browser_proxy_listen_policy.clone(),
         browser_groups: state.browser_groups.clone(),
+        main_fallback_direct,
+        force_direct_mode,
     }
+}
+
+#[cfg(feature = "core-mihomo")]
+pub fn mihomo_extra_options(state: &PersistedState) -> MihomoExtraOptions {
+    mihomo_extra_options_with_tun(state, false)
 }
 
 #[cfg(feature = "core-mihomo")]
@@ -377,6 +393,7 @@ pub struct MihomoRuntimeState {
     pub node_delays: Arc<StdRwLock<HashMap<String, u32>>>,
     pub traffic_history: Arc<StdRwLock<VecDeque<TrafficSample>>>,
     pub traffic_sampler: StdMutex<Option<tokio::task::JoinHandle<()>>>,
+    pub tun_takeover_active: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(feature = "core-mihomo")]
@@ -396,6 +413,7 @@ impl MihomoRuntimeState {
             node_delays: Arc::new(StdRwLock::new(HashMap::new())),
             traffic_history: Arc::new(StdRwLock::new(VecDeque::with_capacity(MAX_TRAFFIC_SAMPLES))),
             traffic_sampler: StdMutex::new(None),
+            tun_takeover_active: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -623,6 +641,30 @@ impl AppState {
         #[cfg(feature = "core-mihomo")]
         {
             let _ = state.start_mihomo().await;
+        }
+
+        let persisted_boot = state.persisted_clone();
+        if persisted_boot.sysproxy_enabled {
+            match persisted_boot.settings.network_takeover_mode {
+                NetworkTakeoverMode::Pac | NetworkTakeoverMode::SystemProxy => {
+                    match state.set_sysproxy_enabled(true) {
+                        Ok(_) => {
+                            state
+                                .logs
+                                .info("sysproxy", "已按上次退出前的开启状态自动恢复系统代理接管");
+                        }
+                        Err(err) => {
+                            state.logs.warn(
+                                "sysproxy",
+                                format!("启动时自动恢复系统代理接管失败: {err}"),
+                            );
+                        }
+                    }
+                }
+                NetworkTakeoverMode::Tun | NetworkTakeoverMode::TransparentProxy => {
+                    // Never auto-enable TUN or TransparentProxy on cold startup (requires explicit user click).
+                }
+            }
         }
 
         Ok(state)
@@ -867,14 +909,28 @@ impl AppState {
         let (pac_url, pac_port) = self.pac_url_and_port();
         let pac_revision = self.pac_state.revision();
         let (sysproxy_status, manual_proxy_conflict) = {
-            let sp = self.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
-            let status = sp.status().clone();
-            let conflict = if state.settings.network_takeover_mode == NetworkTakeoverMode::Pac {
-                sp.check_manual_proxy_conflict().ok().flatten()
+            #[cfg(feature = "core-mihomo")]
+            let tun_active = self.mihomo.tun_takeover_active.load(Ordering::SeqCst);
+            #[cfg(not(feature = "core-mihomo"))]
+            let tun_active = false;
+
+            if tun_active {
+                (
+                    SysProxyStatus::Active {
+                        pac_url: "tun://mihomo".to_string(),
+                    },
+                    None,
+                )
             } else {
-                None
-            };
-            (status, conflict)
+                let sp = self.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
+                let status = sp.status().clone();
+                let conflict = if state.settings.network_takeover_mode == NetworkTakeoverMode::Pac {
+                    sp.check_manual_proxy_conflict().ok().flatten()
+                } else {
+                    None
+                };
+                (status, conflict)
+            }
         };
         let discovery_status = self.discovery_status();
 
@@ -921,9 +977,20 @@ impl AppState {
                         sp.enable_manual_proxy(&host, proxy_addr.port(), &bypass)
                             .map_err(|e| e.to_string())?;
                     }
+                    NetworkTakeoverMode::Tun | NetworkTakeoverMode::TransparentProxy => {
+                        // TUN / TransparentProxy do not occupy OS system proxy.
+                        let _ = sp.restore_snapshot();
+                    }
                 }
             } else {
                 sp.restore_snapshot().map_err(|e| e.to_string())?;
+            }
+        }
+        {
+            let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+            if state.sysproxy_enabled != enabled {
+                state.sysproxy_enabled = enabled;
+                self.storage.save(&state).map_err(|e| e.to_string())?;
             }
         }
         if enabled {
@@ -938,11 +1005,119 @@ impl AppState {
                         format!("已开启系统代理直连: {}:{}", proxy_addr.ip(), proxy_addr.port()),
                     );
                 }
+                NetworkTakeoverMode::Tun => {
+                    self.logs
+                        .info("sysproxy", "已切换为透明接管 (TUN) 模式（不占用系统代理）");
+                }
+                NetworkTakeoverMode::TransparentProxy => {
+                    self.logs.info(
+                        "sysproxy",
+                        "已切换为 macOS 透明代理扩展模式（不占用系统代理）",
+                    );
+                }
             }
         } else {
             self.logs.info("sysproxy", "已停用系统代理接管并还原代理快照");
         }
         Ok(self.snapshot())
+    }
+
+    pub async fn set_takeover_enabled(
+        self: &Arc<Self>,
+        enabled: bool,
+    ) -> Result<AppStateSnapshot, String> {
+        let mode = self.persisted_clone().settings.network_takeover_mode;
+        match mode {
+            NetworkTakeoverMode::Pac | NetworkTakeoverMode::SystemProxy => {
+                #[cfg(feature = "core-mihomo")]
+                if self.mihomo.tun_takeover_active.load(Ordering::SeqCst) {
+                    self.stop_mihomo();
+                    let _ = self.start_mihomo_with_tun(false).await;
+                }
+                self.set_sysproxy_enabled(enabled)
+            }
+            NetworkTakeoverMode::Tun => {
+                #[cfg(feature = "core-mihomo")]
+                {
+                    // Always release OS system proxy in TUN mode so system proxy stays unoccupied.
+                    {
+                        let mut sp = self.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
+                        let _ = sp.restore_snapshot();
+                    }
+                    if enabled {
+                        self.stop_mihomo();
+                        match self.start_mihomo_with_tun(true).await {
+                            Ok(_) => {
+                                let mut state =
+                                    self.persisted.write().unwrap_or_else(|p| p.into_inner());
+                                state.sysproxy_enabled = true;
+                                self.storage.save(&state).map_err(|e| e.to_string())?;
+                                self.logs.info(
+                                    "mihomo",
+                                    "已开启透明接管 (TUN) 模式（不占用系统代理）",
+                                );
+                                Ok(self.snapshot())
+                            }
+                            Err(err) => {
+                                // Restore unprivileged Mihomo so local ports & browser extension keep working.
+                                let _ = self.start_mihomo_with_tun(false).await;
+                                Err(err)
+                            }
+                        }
+                    } else {
+                        self.stop_mihomo();
+                        let _ = self.start_mihomo_with_tun(false).await;
+                        {
+                            let mut state =
+                                self.persisted.write().unwrap_or_else(|p| p.into_inner());
+                            state.sysproxy_enabled = false;
+                            self.storage.save(&state).map_err(|e| e.to_string())?;
+                        }
+                        self.logs
+                            .info("mihomo", "已关闭透明接管 (TUN)，恢复非提权普通模式");
+                        Ok(self.snapshot())
+                    }
+                }
+                #[cfg(not(feature = "core-mihomo"))]
+                {
+                    let _ = enabled;
+                    Err("透明接管 (TUN) 模式仅支持 Full 版（MeiRoute）".to_string())
+                }
+            }
+            NetworkTakeoverMode::TransparentProxy => {
+                #[cfg(feature = "core-mihomo")]
+                {
+                    if enabled {
+                        let status = check_transparent_proxy_status();
+                        if !status.supported_os {
+                            return Err(status.detail);
+                        }
+                        if !status.extension_bundled {
+                            return Err(status.detail);
+                        }
+                        // Release OS system proxy when transparent extension is active
+                        {
+                            let mut sp = self.sysproxy.lock().unwrap_or_else(|p| p.into_inner());
+                            let _ = sp.restore_snapshot();
+                        }
+                        let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+                        state.sysproxy_enabled = true;
+                        self.storage.save(&state).map_err(|e| e.to_string())?;
+                        Ok(self.snapshot())
+                    } else {
+                        let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+                        state.sysproxy_enabled = false;
+                        self.storage.save(&state).map_err(|e| e.to_string())?;
+                        Ok(self.snapshot())
+                    }
+                }
+                #[cfg(not(feature = "core-mihomo"))]
+                {
+                    let _ = enabled;
+                    Err("macOS 透明代理扩展模式仅支持 Full 版（MeiRoute）".to_string())
+                }
+            }
+        }
     }
 
     pub fn save_app_group(&self, mut group: AppGroup) -> Result<AppStateSnapshot, String> {
@@ -1204,6 +1379,11 @@ impl AppState {
                             &current.system_proxy_bypass,
                         );
                     }
+                    NetworkTakeoverMode::Tun | NetworkTakeoverMode::TransparentProxy => {
+                        // Switching to TUN / TransparentProxy releases OS system proxy without auto-elevating;
+                        // user explicitly triggers takeover switch when ready.
+                        let _ = sp.restore_snapshot();
+                    }
                 }
             }
         }
@@ -1255,7 +1435,7 @@ impl AppState {
                     pattern.trim().to_ascii_lowercase()
                 }
             }
-            RuleType::UrlPattern => pattern.trim().to_string(),
+            RuleType::UrlPattern | RuleType::ProcessName => pattern.trim().to_string(),
         }
     }
 
@@ -2347,7 +2527,7 @@ impl AppState {
                             continue;
                         }
                     }
-                    RuleType::UrlPattern => continue,
+                    RuleType::UrlPattern | RuleType::ProcessName => continue,
                 };
 
                 if !seen.insert(host.clone()) {
@@ -2429,6 +2609,7 @@ impl AppState {
                     stripped == host
                 }
                 RuleType::UrlPattern => norm_pat.contains(host),
+                RuleType::ProcessName => false,
             })
         };
 
@@ -2588,6 +2769,14 @@ impl AppState {
 
     #[cfg(feature = "core-mihomo")]
     pub async fn start_mihomo(self: &Arc<Self>) -> Result<MihomoRuntimeStatus, String> {
+        self.start_mihomo_with_tun(false).await
+    }
+
+    #[cfg(feature = "core-mihomo")]
+    pub async fn start_mihomo_with_tun(
+        self: &Arc<Self>,
+        elevated_tun: bool,
+    ) -> Result<MihomoRuntimeStatus, String> {
         {
             let running = self
                 .mihomo
@@ -2622,7 +2811,7 @@ impl AppState {
         let groups = self.merged_groups(&state);
         let controller_port = pick_free_loopback_port(19090);
 
-        let extra_opts = mihomo_extra_options(&state);
+        let extra_opts = mihomo_extra_options_with_tun(&state, elevated_tun);
         let yaml = match generate_mihomo_config_with_options(
             &pool,
             &state.strategy_channels,
@@ -2667,17 +2856,31 @@ impl AppState {
             return Err(msg);
         }
 
-        let controller = match MihomoController::start_with_logs(
-            &binary_path,
-            &mihomo_dir,
-            &config_path,
-            controller_port,
-            self.mihomo.controller_secret.clone(),
-            Duration::from_secs(10),
-            Some(Arc::clone(&self.logs)),
-        )
-        .await
-        {
+        let start_res = if elevated_tun {
+            MihomoController::start_elevated(
+                &binary_path,
+                &mihomo_dir,
+                &config_path,
+                controller_port,
+                self.mihomo.controller_secret.clone(),
+                Duration::from_secs(12),
+                state.settings.tun_elevation_mode,
+            )
+            .await
+        } else {
+            MihomoController::start_with_logs(
+                &binary_path,
+                &mihomo_dir,
+                &config_path,
+                controller_port,
+                self.mihomo.controller_secret.clone(),
+                Duration::from_secs(10),
+                Some(Arc::clone(&self.logs)),
+            )
+            .await
+        };
+
+        let controller = match start_res {
             Ok(ctrl) => Arc::new(ctrl),
             Err(err) => {
                 let msg = err.to_string();
@@ -2691,6 +2894,9 @@ impl AppState {
                 return Err(msg);
             }
         };
+        self.mihomo
+            .tun_takeover_active
+            .store(elevated_tun, Ordering::SeqCst);
 
         let version = controller.get_version().await.ok();
         self.logs.info(
@@ -2803,6 +3009,10 @@ impl AppState {
             }
         }
 
+        // Immediately apply fixed nodes & any cached latencies before background delay probing,
+        // so Mihomo select groups never stay on a dead/default node during startup.
+        let _ = scheduler.evaluate_cached_now().await;
+
         // Trigger an initial non-blocking evaluation so latencies and optimal nodes populate immediately.
         let sched_bg = Arc::clone(&scheduler);
         tokio::spawn(async move {
@@ -2842,6 +3052,9 @@ impl AppState {
             let _ = ctrl.stop();
             self.logs.info("mihomo", "内置内核已停止");
         }
+        self.mihomo
+            .tun_takeover_active
+            .store(false, Ordering::SeqCst);
         *self
             .mihomo
             .controller_port
@@ -2900,7 +3113,8 @@ impl AppState {
         }
 
         let controller_port = ctrl.controller_port();
-        let extra_opts = mihomo_extra_options(&state);
+        let tun_active = self.mihomo.tun_takeover_active.load(Ordering::SeqCst);
+        let extra_opts = mihomo_extra_options_with_tun(&state, tun_active);
         let yaml = generate_mihomo_config_with_options(
             &pool,
             &state.strategy_channels,
@@ -2939,6 +3153,8 @@ impl AppState {
 
         if let Some(sched) = scheduler {
             if !pool.nodes.is_empty() {
+                // Immediately restore last-known healthy/fixed selections before slow background delay probes
+                let _ = sched.evaluate_cached_now().await;
                 tokio::spawn(async move {
                     let _ = sched.evaluate_now().await;
                 });
@@ -2946,6 +3162,44 @@ impl AppState {
         }
 
         Ok(())
+    }
+
+    #[cfg(feature = "core-mihomo")]
+    pub fn tun_elevation_status(&self) -> TunElevationStatus {
+        let mode = self.persisted_clone().settings.tun_elevation_mode;
+        let tun_active = self.mihomo.tun_takeover_active.load(Ordering::SeqCst);
+        build_tun_elevation_status(mode, tun_active)
+    }
+
+    #[cfg(feature = "core-mihomo")]
+    pub fn install_tun_persistent_auth(&self) -> Result<TunElevationStatus, String> {
+        install_persistent_tun_auth()?;
+        {
+            let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+            state.settings.tun_elevation_mode = crate::model::TunElevationMode::PersistentOnce;
+            self.storage.save(&state).map_err(|e| e.to_string())?;
+        }
+        self.logs
+            .info("mihomo", "已完成 TUN 一次性授权配置，后续开关免密");
+        Ok(self.tun_elevation_status())
+    }
+
+    #[cfg(feature = "core-mihomo")]
+    pub fn revoke_tun_persistent_auth(&self) -> Result<TunElevationStatus, String> {
+        revoke_persistent_tun_auth()?;
+        {
+            let mut state = self.persisted.write().unwrap_or_else(|p| p.into_inner());
+            state.settings.tun_elevation_mode = crate::model::TunElevationMode::PromptEachTime;
+            self.storage.save(&state).map_err(|e| e.to_string())?;
+        }
+        self.logs
+            .info("mihomo", "已撤销 TUN 一次性授权并恢复为临时授权模式");
+        Ok(self.tun_elevation_status())
+    }
+
+    #[cfg(feature = "core-mihomo")]
+    pub fn transparent_proxy_status(&self) -> TransparentProxyStatus {
+        check_transparent_proxy_status()
     }
 
     #[cfg(feature = "core-mihomo")]
@@ -3251,7 +3505,7 @@ fn normalize_browser_rule_pattern(raw: &str, rule_type: RuleType) -> String {
                 trimmed.to_string()
             }
         }
-        RuleType::UrlPattern => trimmed.to_string(),
+        RuleType::UrlPattern | RuleType::ProcessName => trimmed.to_string(),
     }
 }
 

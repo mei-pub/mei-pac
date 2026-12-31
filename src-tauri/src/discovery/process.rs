@@ -395,7 +395,11 @@ pub(crate) fn parse_lsof_outbound_and_ports(
                 };
                 if let (Some(pid), Some(cmd)) = (current_pid, current_cmd.as_ref()) {
                     let lower = cmd.to_ascii_lowercase();
-                    if pid != self_pid && !lower.contains("mihomo") && !lower.contains("mei-pac") {
+                    if pid != self_pid
+                        && !lower.contains("mihomo")
+                        && !lower.contains("mei-pac")
+                        && !lower.contains("meiroute")
+                    {
                         if let Some((_, local_port)) = parse_socket_endpoint(local) {
                             if local_port > 0 {
                                 port_map.entry(local_port).or_insert_with(|| (pid, cmd.clone()));
@@ -420,6 +424,7 @@ pub(crate) fn parse_lsof_outbound_and_ports(
                             if pid != self_pid
                                 && !lower.contains("mihomo")
                                 && !lower.contains("mei-pac")
+                                && !lower.contains("meiroute")
                             {
                                 results.push(ObservedSocketConn {
                                     pid,

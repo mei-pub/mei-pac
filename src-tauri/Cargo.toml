@@ -4,10 +4,20 @@ version = "0.2.0"
 description = "Whitelist-first PAC route manager (Mei PAC / MeiRoute)"
 authors = ["Mei-PAC Contributors"]
 edition = "2021"
+default-run = "mei-pac"
 
 [lib]
 name = "mei_pac_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "mei-pac"
+path = "src/main.rs"
+
+[[bin]]
+name = "meiroute"
+path = "src/bin/meiroute.rs"
+required-features = ["core-mihomo"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

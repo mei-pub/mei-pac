@@ -83,8 +83,45 @@
       </button>
     </nav>
 
-    <!-- Tab 1: SwitchyOmega-style Condition Editor + Current Tab Failures -->
+    <!-- Tab 1: Current Site Insight + Failed Resources + SwitchyOmega Condition Editor -->
     <main id="tabEditorPanel" class="main">
+      <!-- Current Page Routing Match Insight (SwitchyOmega-style) -->
+      <section id="siteStatusCard" class="card site-status-card hidden">
+        <div class="site-status-main">
+          <div class="site-status-host-row">
+            <span id="siteStatusDot" class="site-status-dot"></span>
+            <span id="siteStatusHost" class="site-status-host"></span>
+          </div>
+          <span id="siteStatusDesc" class="site-status-desc"></span>
+        </div>
+        <button id="siteStatusActionBtn" class="btn-secondary btn-xs" type="button"></button>
+      </section>
+
+      <!-- Current Page Failed / Timed-Out Requests (SwitchyOmega-style Unloaded Resources) -->
+      <section id="failuresSection" class="card">
+        <div class="section-head">
+          <div class="section-title-wrap">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+              <line x1="12" y1="9" x2="12" y2="13"></line>
+              <line x1="12" y1="17" x2="12.01" y2="17"></line>
+            </svg>
+            <span class="section-title">未加载资源（请求不通 / 超时）</span>
+            <span id="failureCountBadge" class="count-badge">0</span>
+          </div>
+          <div class="section-actions">
+            <button id="batchAddFailuresBtn" class="btn-secondary btn-xs hidden" type="button">一键添加全部</button>
+            <button id="clearBtn" class="btn-ghost btn-xs hidden" type="button">清空</button>
+          </div>
+        </div>
+
+        <div id="failureList" class="failure-list"></div>
+        <div id="emptyState" class="empty-state-compact hidden">
+          <span>当前页暂无不通或超时资源（超时阈值 5s）</span>
+        </div>
+      </section>
+
+      <!-- SwitchyOmega-style Condition Editor -->
       <section class="card omega-card">
         <div class="omega-head">
           <div class="omega-title-wrap">
@@ -129,6 +166,8 @@
               </svg>
             </button>
           </div>
+          <!-- Multi-level domain quick picker chips -->
+          <div id="domainLevelChips" class="domain-level-chips hidden"></div>
         </div>
 
         <div class="omega-field">
@@ -157,37 +196,17 @@
           />
         </div>
 
-        <div class="omega-actions">
+        <div class="omega-actions-col">
+          <label class="auto-reload-row">
+            <input id="autoReloadToggle" type="checkbox" checked />
+            <span>添加/修改规则后自动刷新当前页</span>
+          </label>
           <button id="saveConditionBtn" class="btn-primary" type="button" disabled>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="20 6 9 17 4 12"></polyline>
             </svg>
             <span id="saveConditionText">添加条件</span>
           </button>
-        </div>
-      </section>
-
-      <!-- Current Page Failed Requests (Quick Pick or Batch Add) -->
-      <section class="card">
-        <div class="section-head">
-          <div class="section-title-wrap">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-              <line x1="12" y1="9" x2="12" y2="13"></line>
-              <line x1="12" y1="17" x2="12.01" y2="17"></line>
-            </svg>
-            <span class="section-title">当前页失败请求</span>
-            <span id="failureCountBadge" class="count-badge">0</span>
-          </div>
-          <div class="section-actions">
-            <button id="batchAddFailuresBtn" class="btn-secondary btn-xs hidden" type="button">批量写入</button>
-            <button id="clearBtn" class="btn-ghost btn-xs hidden" type="button">清空</button>
-          </div>
-        </div>
-
-        <div id="failureList" class="failure-list"></div>
-        <div id="emptyState" class="empty-state-compact hidden">
-          <span>当前页暂无失败请求 · 点击上方输入框可直接手工编辑添加</span>
         </div>
       </section>
     </main>

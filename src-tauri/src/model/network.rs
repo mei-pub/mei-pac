@@ -79,6 +79,16 @@ pub enum NetworkTakeoverMode {
     #[default]
     Pac,
     SystemProxy,
+    Tun,
+    TransparentProxy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TunElevationMode {
+    #[default]
+    PromptEachTime,
+    PersistentOnce,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -182,6 +192,8 @@ pub struct StrategyChannel {
     pub subscription_ids: Vec<String>,
     #[serde(default)]
     pub keyword_filter: Option<String>,
+    #[serde(default)]
+    pub excluded_nodes: Vec<NodeRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +233,8 @@ pub struct AppSettings {
     #[serde(default = "default_true")]
     pub tun_dns_hijack: bool,
     #[serde(default)]
+    pub tun_elevation_mode: TunElevationMode,
+    #[serde(default)]
     pub ipv6_enabled: bool,
     #[serde(default = "default_delay_test_url")]
     pub delay_test_url: String,
@@ -250,6 +264,7 @@ impl Default for AppSettings {
             tun_enabled: false,
             tun_stack: default_tun_stack(),
             tun_dns_hijack: true,
+            tun_elevation_mode: TunElevationMode::PromptEachTime,
             ipv6_enabled: false,
             delay_test_url: default_delay_test_url(),
             tray_quick_actions: default_tray_quick_actions(),

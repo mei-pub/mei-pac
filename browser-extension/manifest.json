@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Mei Smart Helper",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "连接本地 MeiRoute 浏览器专属端口，一键启停代理，SwitchyOmega 风格规则编辑与智能分组管理",
   "permissions": [
     "proxy",

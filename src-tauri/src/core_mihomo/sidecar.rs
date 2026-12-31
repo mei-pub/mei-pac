@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::core_mihomo::tun_elevation::{spawn_elevated_mihomo, stop_elevated_mihomo};
 use crate::logs::{parse_mihomo_log_line, AppLogBuffer};
+use crate::model::TunElevationMode;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -193,6 +195,7 @@ pub struct MihomoController {
     secret: String,
     binary_path: Option<PathBuf>,
     work_dir: Option<PathBuf>,
+    elevated: bool,
     client: reqwest::Client,
     child: Mutex<Option<Child>>,
 }
@@ -214,9 +217,69 @@ impl MihomoController {
             secret,
             binary_path: None,
             work_dir: None,
+            elevated: false,
             client,
             child: Mutex::new(None),
         })
+    }
+
+    pub fn is_elevated(&self) -> bool {
+        self.elevated
+    }
+
+    pub async fn start_elevated(
+        binary_path: &Path,
+        work_dir: &Path,
+        config_path: &Path,
+        controller_port: u16,
+        secret: String,
+        health_timeout: Duration,
+        mode: TunElevationMode,
+    ) -> Result<Self, SidecarError> {
+        if secret.trim().is_empty() {
+            return Err(SidecarError::EmptySecret);
+        }
+
+        let bin_owned = binary_path.to_path_buf();
+        let work_owned = work_dir.to_path_buf();
+        let cfg_owned = config_path.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            spawn_elevated_mihomo(&bin_owned, &work_owned, &cfg_owned, mode)
+        })
+        .await
+        .map_err(|e| SidecarError::SpawnFailed(format!("elevated spawn task panicked: {e}")))?
+        .map_err(SidecarError::SpawnFailed)?;
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(DEFAULT_HTTP_TIMEOUT_SECS))
+            .no_proxy()
+            .build()
+            .map_err(|e| SidecarError::HttpError(format!("failed to build HTTP client: {e}")))?;
+
+        let controller = Self {
+            controller_port,
+            secret,
+            binary_path: Some(binary_path.to_path_buf()),
+            work_dir: Some(work_dir.to_path_buf()),
+            elevated: true,
+            client,
+            child: Mutex::new(None),
+        };
+
+        let deadline = Instant::now() + health_timeout;
+        loop {
+            if controller.get_version().await.is_ok() {
+                return Ok(controller);
+            }
+            if Instant::now() >= deadline {
+                let _ = controller.stop();
+                return Err(SidecarError::HealthCheckTimeout {
+                    port: controller_port,
+                    timeout_ms: health_timeout.as_millis() as u64,
+                });
+            }
+            tokio::time::sleep(Duration::from_millis(HEALTH_POLL_INTERVAL_MS)).await;
+        }
     }
 
     pub async fn start(
@@ -315,6 +378,7 @@ impl MihomoController {
             secret,
             binary_path: Some(binary_path.to_path_buf()),
             work_dir: Some(work_dir.to_path_buf()),
+            elevated: false,
             client,
             child: Mutex::new(Some(child)),
         };
@@ -601,6 +665,12 @@ impl MihomoController {
     }
 
     pub fn stop(&self) -> Result<(), SidecarError> {
+        if self.elevated {
+            if let Some(ref wd) = self.work_dir {
+                stop_elevated_mihomo(wd);
+            }
+        }
+
         let mut guard = self
             .child
             .lock()

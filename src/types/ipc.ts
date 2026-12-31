@@ -5,8 +5,14 @@ export interface AppCapabilities {
 }
 
 export type ProxyMode = "whitelist" | "global" | "direct";
-export type NetworkTakeoverMode = "pac" | "system_proxy";
-export type RuleType = "domain_exact" | "domain_suffix" | "ip_cidr" | "url_pattern";
+export type NetworkTakeoverMode = "pac" | "system_proxy" | "tun" | "transparent_proxy";
+export type TunElevationMode = "prompt_each_time" | "persistent_once";
+export type RuleType =
+  | "domain_exact"
+  | "domain_suffix"
+  | "ip_cidr"
+  | "url_pattern"
+  | "process_name";
 export type RuleAction = "proxy" | "direct";
 export type RuleSource = "manual" | "preset" | "discovery";
 export type ProxyProtocol = "http" | "socks5";
@@ -70,6 +76,7 @@ export interface StrategyChannel {
   strategy: ChannelStrategy;
   subscription_ids: string[];
   keyword_filter?: string | null;
+  excluded_nodes?: NodeRef[];
 }
 
 export interface ExternalPortConfig {
@@ -100,6 +107,7 @@ export interface AppSettings {
   tun_enabled: boolean;
   tun_stack: string;
   tun_dns_hijack: boolean;
+  tun_elevation_mode?: TunElevationMode;
   ipv6_enabled: boolean;
   delay_test_url: string;
   tray_quick_actions?: string[];
@@ -142,6 +150,7 @@ export interface PresetOverlay {
 export interface PersistedState {
   schema_version: number;
   proxy_mode: ProxyMode;
+  sysproxy_enabled?: boolean;
   settings: AppSettings;
   preset_overlay: PresetOverlay;
   custom_groups: AppGroup[];
@@ -340,6 +349,23 @@ export interface MihomoRuntimeStatus {
   last_error?: string | null;
 }
 
+export interface TunElevationStatus {
+  mode: TunElevationMode;
+  persistent_installed: boolean;
+  tun_active: boolean;
+  helper_path: string;
+  sudoers_path: string;
+  detail: string;
+}
+
+export interface TransparentProxyStatus {
+  supported_os: boolean;
+  extension_bundled: boolean;
+  active: boolean;
+  bundle_id: string;
+  detail: string;
+}
+
 // Wave 3: In-App Log Center, Exit IP Board, Traffic & Active Connections
 export interface LogEntry {
   id: number;
@@ -399,9 +425,18 @@ export interface ExtensionGuideInfo {
   exists: boolean;
 }
 
+export interface TunDnsConflictInfo {
+  has_conflict: boolean;
+  detected_apps: string[];
+  loopback_dns_detected: boolean;
+  reason: string;
+  recommended_action: string;
+}
+
 // UI-only navigation types
 export type PageId =
   | "overview"
+  | "takeover"
   | "rules"
   | "discovery"
   | "ports"
@@ -421,6 +456,7 @@ export type TrayQuickActionId =
   | "discovery_full"
   | "copy_browser_port"
   | "copy_pac_url"
+  | "open_takeover"
   | "open_browser_channel"
   | "open_rules"
   | "open_connections"
@@ -461,6 +497,11 @@ export const TRAY_QUICK_ACTION_CATALOG: TrayQuickActionMeta[] = [
     id: "copy_pac_url",
     label: "复制 PAC 地址",
     description: "复制本地 PAC 规则脚本地址，方便给其他设备或工具使用",
+  },
+  {
+    id: "open_takeover",
+    label: "网络接管中心",
+    description: "直达网络接管页面，查看实时拓扑并切换 PAC / 系统代理 / TUN / 透明扩展",
   },
   {
     id: "open_browser_channel",

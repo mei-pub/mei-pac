@@ -262,6 +262,9 @@ pub(crate) fn collect_compiled_rules(input: &PacCompileInput) -> CompiledRuleSet
                         }
                     }
                 }
+                (_, RuleType::ProcessName) => {
+                    // Process-level rules are handled by Mihomo TUN / transparent proxy, not PAC.
+                }
             }
         }
     }
@@ -809,6 +812,9 @@ pub fn build_structured_preview(input: &PacCompileInput) -> PacStructuredPreview
                             target_directive: directive,
                         });
                     }
+                }
+                (_, RuleType::ProcessName) => {
+                    // Process-level rules are handled by Mihomo TUN / transparent proxy, not PAC.
                 }
             }
         }

@@ -19,19 +19,24 @@ pub fn get_state(state: State<'_, Arc<AppState>>) -> Result<AppStateSnapshot, St
 }
 
 #[tauri::command]
-pub fn set_proxy_mode(
+pub async fn set_proxy_mode(
     state: State<'_, Arc<AppState>>,
     mode: ProxyMode,
 ) -> Result<AppStateSnapshot, String> {
-    state.set_proxy_mode(mode)
+    let snapshot = state.set_proxy_mode(mode)?;
+    #[cfg(feature = "core-mihomo")]
+    {
+        let _ = state.inner().reload_mihomo_if_running().await;
+    }
+    Ok(snapshot)
 }
 
 #[tauri::command]
-pub fn set_sysproxy_enabled(
+pub async fn set_sysproxy_enabled(
     state: State<'_, Arc<AppState>>,
     enabled: bool,
 ) -> Result<AppStateSnapshot, String> {
-    state.set_sysproxy_enabled(enabled)
+    state.inner().set_takeover_enabled(enabled).await
 }
 
 #[tauri::command]
@@ -270,6 +275,36 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<usize, String> {
     Ok(copied)
 }
 
+#[cfg(feature = "core-mihomo")]
+const EDITION_APP_ICON_32: &[u8] = include_bytes!("../../icons-meiroute/32x32.png");
+#[cfg(feature = "core-mihomo")]
+const EDITION_APP_ICON_64: &[u8] = include_bytes!("../../icons-meiroute/64x64.png");
+#[cfg(feature = "core-mihomo")]
+const EDITION_APP_ICON_128: &[u8] = include_bytes!("../../icons-meiroute/128x128.png");
+
+#[cfg(not(feature = "core-mihomo"))]
+const EDITION_APP_ICON_32: &[u8] = include_bytes!("../../icons/32x32.png");
+#[cfg(not(feature = "core-mihomo"))]
+const EDITION_APP_ICON_64: &[u8] = include_bytes!("../../icons/64x64.png");
+#[cfg(not(feature = "core-mihomo"))]
+const EDITION_APP_ICON_128: &[u8] = include_bytes!("../../icons/128x128.png");
+
+fn sync_edition_extension_icons(target_dir: &Path) -> Result<(), String> {
+    let icons_dir = target_dir.join("icons");
+    fs::create_dir_all(&icons_dir)
+        .map_err(|e| format!("failed to create {}: {e}", icons_dir.display()))?;
+    for (filename, bytes) in [
+        ("icon32.png", EDITION_APP_ICON_32),
+        ("icon64.png", EDITION_APP_ICON_64),
+        ("icon128.png", EDITION_APP_ICON_128),
+    ] {
+        let dest = icons_dir.join(filename);
+        fs::write(&dest, bytes)
+            .map_err(|e| format!("failed to write {}: {e}", dest.display()))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn sync_extension_dir(source_dir: &Path, target_dir: &Path) -> Result<usize, String> {
     if !source_dir.join("manifest.json").is_file() {
         return Err(format!(
@@ -277,7 +312,9 @@ pub(crate) fn sync_extension_dir(source_dir: &Path, target_dir: &Path) -> Result
             source_dir.display()
         ));
     }
-    copy_dir_recursive(source_dir, target_dir)
+    let copied = copy_dir_recursive(source_dir, target_dir)?;
+    sync_edition_extension_icons(target_dir)?;
+    Ok(copied)
 }
 
 fn resolve_preferred_extension_target_dirs(app: &AppHandle, data_dir: &Path) -> Vec<PathBuf> {
@@ -432,6 +469,18 @@ mod tests {
         assert!(target.join("icons").join("icon128.png").is_file());
         assert!(target.join("icons").join("icon64.png").is_file());
         assert!(target.join("icons").join("icon32.png").is_file());
+        assert_eq!(
+            fs::read(target.join("icons").join("icon32.png")).unwrap(),
+            EDITION_APP_ICON_32
+        );
+        assert_eq!(
+            fs::read(target.join("icons").join("icon64.png")).unwrap(),
+            EDITION_APP_ICON_64
+        );
+        assert_eq!(
+            fs::read(target.join("icons").join("icon128.png")).unwrap(),
+            EDITION_APP_ICON_128
+        );
 
         // Re-syncing over existing directory should also succeed cleanly
         let copied_again = sync_extension_dir(&source, &target).expect("re-sync should succeed");

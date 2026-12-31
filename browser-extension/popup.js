@@ -8,6 +8,7 @@ const DEFAULT_GROUP_ID = "browser_default";
 
 const STORAGE_KEYS = {
   BRIDGE_PORT: "mei_pac_port",
+  AUTO_RELOAD: "mei_auto_reload_tab",
 };
 
 const MULTI_PART_TLDS = new Set([
@@ -17,6 +18,7 @@ const MULTI_PART_TLDS = new Set([
 ]);
 
 const ERROR_LABELS = {
+  TIMEOUT_HANG: "响应超时",
   "net::ERR_CONNECTION_TIMED_OUT": "连接超时",
   "net::ERR_TIMED_OUT": "请求超时",
   "net::ERR_CONNECTION_RESET": "连接重置",
@@ -33,6 +35,7 @@ const state = {
   bridgePort: DEFAULT_BRIDGE_PORT,
   browserProxyPort: DEFAULT_BROWSER_PROXY_PORT,
   proxyEnabled: false,
+  autoReloadTab: true,
   connected: false,
   defaultGroupId: DEFAULT_GROUP_ID,
   channels: [], // BrowserPort channels only
@@ -40,6 +43,8 @@ const state = {
   activeTab: "editor", // "editor" | "rules"
   currentTabId: null,
   currentTabHost: null,
+  currentTabUrl: null,
+  levelBaseHost: null,
   failures: [],
   selectedFailures: new Set(),
   editingRule: null, // { groupId, ruleId } | null
@@ -69,16 +74,24 @@ const els = {
   tabEditorPanel: document.getElementById("tabEditorPanel"),
   tabRulesPanel: document.getElementById("tabRulesPanel"),
 
+  siteStatusCard: document.getElementById("siteStatusCard"),
+  siteStatusDot: document.getElementById("siteStatusDot"),
+  siteStatusHost: document.getElementById("siteStatusHost"),
+  siteStatusDesc: document.getElementById("siteStatusDesc"),
+  siteStatusActionBtn: document.getElementById("siteStatusActionBtn"),
+
   omegaFormTitle: document.getElementById("omegaFormTitle"),
   cancelEditBtn: document.getElementById("cancelEditBtn"),
   condTypeSelect: document.getElementById("condTypeSelect"),
   condPatternInput: document.getElementById("condPatternInput"),
   toggleWildcardBtn: document.getElementById("toggleWildcardBtn"),
+  domainLevelChips: document.getElementById("domainLevelChips"),
   channelSelect: document.getElementById("channelSelect"),
   groupSelect: document.getElementById("groupSelect"),
   smartMatchBadge: document.getElementById("smartMatchBadge"),
   newGroupRow: document.getElementById("newGroupRow"),
   newGroupInput: document.getElementById("newGroupInput"),
+  autoReloadToggle: document.getElementById("autoReloadToggle"),
   saveConditionBtn: document.getElementById("saveConditionBtn"),
   saveConditionText: document.getElementById("saveConditionText"),
 
@@ -132,6 +145,130 @@ function extractApexDomain(host) {
   return lastTwo;
 }
 
+function buildDomainLevelCandidates(rawHost) {
+  const clean = normalizeHost(rawHost);
+  if (!clean) return [];
+  if (isIPv4(clean)) {
+    return [{ type: "ip_cidr", pattern: `${clean}/32`, label: `${clean}/32` }];
+  }
+  if (clean.includes(":")) {
+    return [{ type: "domain_exact", pattern: clean, label: clean }];
+  }
+
+  const parts = clean.split(".").filter(Boolean);
+  if (parts.length < 2) {
+    return [{ type: "domain_exact", pattern: clean, label: clean }];
+  }
+
+  const apex = extractApexDomain(clean);
+  const apexPartsCount = apex.split(".").length;
+  const candidates = [];
+  const seen = new Set();
+
+  // From broadest (*.apex) down to sub-level wildcards
+  for (let take = apexPartsCount; take < parts.length; take += 1) {
+    const suffix = parts.slice(parts.length - take).join(".");
+    const pattern = `*.${suffix}`;
+    if (!seen.has(`s:${pattern}`)) {
+      seen.add(`s:${pattern}`);
+      candidates.push({ type: "domain_suffix", pattern, label: pattern });
+    }
+  }
+
+  // Exact host match
+  candidates.push({ type: "domain_exact", pattern: clean, label: clean });
+  return candidates;
+}
+
+function matchRuleAgainstHost(rule, host, fullUrl) {
+  if (!rule || !rule.enabled || !host) return false;
+  const cleanHost = normalizeHost(host);
+  const pat = normalizeHost(rule.pattern);
+  if (!pat) return false;
+
+  if (rule.rule_type === "domain_exact") {
+    return cleanHost === pat;
+  }
+  if (rule.rule_type === "domain_suffix") {
+    return cleanHost === pat || cleanHost.endsWith(`.${pat}`);
+  }
+  if (rule.rule_type === "ip_cidr") {
+    const cidrHost = rule.pattern.split("/")[0].trim().toLowerCase();
+    return cleanHost === cidrHost;
+  }
+  if (rule.rule_type === "url_pattern" && fullUrl) {
+    return cleanHost === pat || cleanHost.endsWith(`.${pat}`);
+  }
+  return false;
+}
+
+function resolveChannelName(targetId, groupTargetId) {
+  const effectiveId = targetId || groupTargetId || null;
+  if (effectiveId) {
+    const found = state.channels.find((c) => c.id === effectiveId && c.enabled);
+    if (found) return found.name;
+  }
+  const fallback = state.channels.find((c) => c.enabled);
+  return fallback ? fallback.name : "默认浏览器策略";
+}
+
+function findMatchingBrowserRule(host, fullUrl = "") {
+  const cleanHost = normalizeHost(host);
+  if (!cleanHost) return null;
+
+  let directMatch = null;
+  let exactProxyMatch = null;
+  let suffixProxyMatch = null;
+  let otherProxyMatch = null;
+
+  for (const group of state.groups) {
+    if (!group.enabled) continue;
+    for (const rule of group.rules || []) {
+      if (!matchRuleAgainstHost(rule, cleanHost, fullUrl)) continue;
+      if (rule.action === "direct") {
+        directMatch = {
+          group,
+          rule,
+          isDirect: true,
+          targetName: "DIRECT (直连)",
+        };
+        break;
+      }
+      if (rule.rule_type === "domain_exact" && !exactProxyMatch) {
+        exactProxyMatch = {
+          group,
+          rule,
+          isDirect: false,
+          targetName: resolveChannelName(rule.target_id, group.target_id),
+        };
+      } else if (rule.rule_type === "domain_suffix") {
+        const curLen = normalizeHost(rule.pattern).length;
+        const prevLen = suffixProxyMatch
+          ? normalizeHost(suffixProxyMatch.rule.pattern).length
+          : -1;
+        if (curLen > prevLen) {
+          suffixProxyMatch = {
+            group,
+            rule,
+            isDirect: false,
+            targetName: resolveChannelName(rule.target_id, group.target_id),
+          };
+        }
+      } else if (!otherProxyMatch) {
+        otherProxyMatch = {
+          group,
+          rule,
+          isDirect: false,
+          targetName: resolveChannelName(rule.target_id, group.target_id),
+        };
+      }
+    }
+    if (directMatch) break;
+  }
+
+  return directMatch || exactProxyMatch || suffixProxyMatch || otherProxyMatch;
+}
+
 function formatErrorLabel(errCode) {
   if (!errCode) return "失败";
   return ERROR_LABELS[errCode] || errCode.replace(/^net::ERR_/, "").slice(0, 14);
@@ -174,6 +311,14 @@ function hideResultBanner() {
   els.resultBanner.classList.add("hidden");
   els.resultBanner.classList.remove("banner-ok", "banner-error");
   els.reloadTabBtn.classList.add("hidden");
+}
+
+function maybeAutoReloadTab() {
+  if (!state.autoReloadTab || state.currentTabId === null) return;
+  const tabId = state.currentTabId;
+  setTimeout(() => {
+    void chrome.tabs.reload(tabId);
+  }, 160);
 }
 
 function renderProxySwitch() {
@@ -238,6 +383,77 @@ function switchTab(tab) {
   }
 }
 
+function renderDomainLevelChips() {
+  const baseHost = state.levelBaseHost || normalizeHost(els.condPatternInput.value);
+  const candidates = buildDomainLevelCandidates(baseHost);
+  els.domainLevelChips.innerHTML = "";
+
+  if (candidates.length <= 1) {
+    els.domainLevelChips.classList.add("hidden");
+    return;
+  }
+
+  const currentType = els.condTypeSelect.value;
+  const currentPattern = els.condPatternInput.value.trim().toLowerCase();
+
+  els.domainLevelChips.classList.remove("hidden");
+  for (const cand of candidates) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const isActive =
+      currentType === cand.type && currentPattern === cand.pattern.toLowerCase();
+    btn.className = `level-chip${isActive ? " is-active" : ""}`;
+    btn.textContent = cand.label;
+    btn.title = cand.type === "domain_exact" ? "精确匹配该主机名" : "通配该域名及其子域";
+    btn.addEventListener("click", () => {
+      els.condTypeSelect.value = cand.type;
+      els.condPatternInput.value = cand.pattern;
+      updateSaveBtnState();
+      renderDomainLevelChips();
+      scheduleSmartMatch(cand.pattern);
+    });
+    els.domainLevelChips.appendChild(btn);
+  }
+}
+
+function renderSiteStatusCard() {
+  if (!state.currentTabHost) {
+    els.siteStatusCard.classList.add("hidden");
+    return;
+  }
+
+  els.siteStatusCard.classList.remove("hidden", "is-proxy", "is-direct");
+  els.siteStatusHost.textContent = state.currentTabHost;
+
+  if (!state.connected) {
+    els.siteStatusCard.classList.add("is-direct");
+    els.siteStatusDesc.textContent = "客户端未连接，暂无法查看规则命中";
+    els.siteStatusActionBtn.classList.add("hidden");
+    return;
+  }
+
+  const match = findMatchingBrowserRule(state.currentTabHost, state.currentTabUrl || "");
+  els.siteStatusActionBtn.classList.remove("hidden");
+
+  if (match) {
+    const displayPat =
+      match.rule.rule_type === "domain_suffix" && !match.rule.pattern.startsWith("*.")
+        ? `*.${match.rule.pattern}`
+        : match.rule.pattern;
+    els.siteStatusCard.classList.add(match.isDirect ? "is-direct" : "is-proxy");
+    els.siteStatusDesc.textContent = `命中 ${displayPat} → ${match.targetName}`;
+    els.siteStatusActionBtn.textContent = "编辑规则";
+    els.siteStatusActionBtn.onclick = () => enterEditMode(match.group.id, match.rule);
+  } else {
+    els.siteStatusCard.classList.add("is-direct");
+    els.siteStatusDesc.textContent = "未命中浏览器规则 → 直连 (DIRECT)";
+    els.siteStatusActionBtn.textContent = "一键代理";
+    els.siteStatusActionBtn.onclick = () => {
+      void quickAddHosts([state.currentTabHost], { preferSmartGroup: true });
+    };
+  }
+}
+
 function renderChannelSelect(selectedValue = null) {
   const prev = selectedValue !== null ? selectedValue : els.channelSelect.value;
   els.channelSelect.innerHTML = "";
@@ -294,7 +510,6 @@ function renderGroupSelect(selectedValue = null) {
 
   els.newGroupRow.classList.toggle("hidden", els.groupSelect.value !== NEW_GROUP_VALUE);
 
-  // Sync filter dropdown in Rules tab
   const filterPrev = els.rulesGroupFilter.value;
   els.rulesGroupFilter.innerHTML = '<option value="__all__">全部分组</option>';
   for (const g of state.groups) {
@@ -323,13 +538,9 @@ function updateSaveBtnState() {
   }
 }
 
-async function runSmartGroupMatch(rawHost) {
-  if (!state.connected || state.userTouchedGroup || state.editingRule) return;
+async function querySmartGroup(rawHost) {
   const host = normalizeHost(rawHost);
-  if (!host) {
-    els.smartMatchBadge.classList.add("hidden");
-    return;
-  }
+  if (!state.connected || !host) return null;
   try {
     const base = `http://127.0.0.1:${state.bridgePort}`;
     const res = await fetchJson(`${base}/api/v1/browser/match-group`, {
@@ -338,20 +549,34 @@ async function runSmartGroupMatch(rawHost) {
       body: JSON.stringify({ host }),
     });
     if (res.ok && res.data && res.data.group_id) {
-      if (state.groups.some((g) => g.id === res.data.group_id)) {
-        els.groupSelect.value = res.data.group_id;
-        els.newGroupRow.classList.add("hidden");
-      }
-      const tag =
-        res.data.matched_by === "default"
-          ? "默认分组"
-          : `智能匹配 · ${res.data.group_name}`;
-      els.smartMatchBadge.textContent = tag;
-      els.smartMatchBadge.title = res.data.reason || tag;
-      els.smartMatchBadge.classList.remove("hidden");
+      return res.data;
     }
   } catch {
     // Silent fallback
+  }
+  return null;
+}
+
+async function runSmartGroupMatch(rawHost) {
+  if (!state.connected || state.userTouchedGroup || state.editingRule) return;
+  const host = normalizeHost(rawHost);
+  if (!host) {
+    els.smartMatchBadge.classList.add("hidden");
+    return;
+  }
+  const matched = await querySmartGroup(host);
+  if (matched) {
+    if (state.groups.some((g) => g.id === matched.group_id)) {
+      els.groupSelect.value = matched.group_id;
+      els.newGroupRow.classList.add("hidden");
+    }
+    const tag =
+      matched.matched_by === "default"
+        ? "默认分组"
+        : `智能匹配 · ${matched.group_name}`;
+    els.smartMatchBadge.textContent = tag;
+    els.smartMatchBadge.title = matched.reason || tag;
+    els.smartMatchBadge.classList.remove("hidden");
   }
 }
 
@@ -370,6 +595,7 @@ function enterCreateMode(prefillHost = null) {
 
   if (prefillHost) {
     const clean = normalizeHost(prefillHost);
+    state.levelBaseHost = clean;
     if (isIPv4(clean)) {
       els.condTypeSelect.value = "ip_cidr";
       els.condPatternInput.value = `${clean}/32`;
@@ -379,6 +605,7 @@ function enterCreateMode(prefillHost = null) {
     }
     void runSmartGroupMatch(clean);
   }
+  renderDomainLevelChips();
   updateSaveBtnState();
 }
 
@@ -394,6 +621,7 @@ function enterEditMode(groupId, rule) {
     rule.rule_type === "domain_suffix" && !rule.pattern.startsWith("*.")
       ? `*.${rule.pattern}`
       : rule.pattern;
+  state.levelBaseHost = normalizeHost(rule.pattern);
 
   if (rule.action === "direct") {
     renderChannelSelect(DIRECT_CHANNEL_VALUE);
@@ -402,6 +630,7 @@ function enterEditMode(groupId, rule) {
   }
 
   renderGroupSelect(groupId);
+  renderDomainLevelChips();
   switchTab("editor");
   updateSaveBtnState();
   els.condPatternInput.focus();
@@ -410,7 +639,7 @@ function enterEditMode(groupId, rule) {
 function toggleWildcardMode() {
   const raw = els.condPatternInput.value.trim();
   const type = els.condTypeSelect.value;
-  const fallbackHost = state.currentTabHost || normalizeHost(raw);
+  const fallbackHost = state.levelBaseHost || state.currentTabHost || normalizeHost(raw);
 
   if (type === "domain_suffix") {
     els.condTypeSelect.value = "domain_exact";
@@ -422,8 +651,27 @@ function toggleWildcardMode() {
       els.condPatternInput.value = `*.${extractApexDomain(base)}`;
     }
   }
+  renderDomainLevelChips();
   updateSaveBtnState();
   scheduleSmartMatch(els.condPatternInput.value);
+}
+
+async function clearAddedHostsFromTab(hosts) {
+  if (state.currentTabId === null || !hosts.length) return;
+  const lowerSet = new Set(hosts.map((h) => normalizeHost(h)));
+  state.failures = state.failures.filter((f) => !lowerSet.has(normalizeHost(f.host)));
+  for (const h of lowerSet) {
+    state.selectedFailures.delete(h);
+  }
+  try {
+    await chrome.runtime.sendMessage({
+      type: "REMOVE_TAB_FAILURE_HOSTS",
+      tabId: state.currentTabId,
+      hosts: Array.from(lowerSet),
+    });
+  } catch {
+    // Ignore
+  }
 }
 
 async function handleSaveCondition() {
@@ -466,9 +714,10 @@ async function handleSaveCondition() {
         showResultBanner("error", res.data?.error || `更新失败 (HTTP ${res.status})`, false);
         return;
       }
-      showResultBanner("ok", `规则已更新（${res.data.group_name}）`, true);
+      showResultBanner("ok", `规则已更新（${res.data.group_name}）`, !state.autoReloadTab);
       enterCreateMode(null);
       await refreshBrowserState();
+      maybeAutoReloadTab();
     } else {
       const payload = {
         target_id: targetId,
@@ -496,8 +745,10 @@ async function handleSaveCondition() {
         res.data.added > 0
           ? `已添加到「${res.data.group_name}」并立即生效`
           : `规则已存在于「${res.data.group_name}」（跳过重复）`;
-      showResultBanner("ok", msg, true);
+      await clearAddedHostsFromTab([normalizeHost(rawPattern)]);
+      showResultBanner("ok", msg, !state.autoReloadTab);
       await refreshBrowserState();
+      maybeAutoReloadTab();
     }
   } catch {
     showResultBanner("error", "无法连接本地客户端，请确认应用正在运行", false);
@@ -507,20 +758,22 @@ async function handleSaveCondition() {
   }
 }
 
-async function handleBatchAddFailures() {
-  if (!state.connected || state.submitting || state.selectedFailures.size === 0) return;
+async function quickAddHosts(hosts, { preferSmartGroup = true } = {}) {
+  if (!state.connected || state.submitting || !hosts || hosts.length === 0) return;
 
   const channelVal = els.channelSelect.value;
   const isDirect = channelVal === DIRECT_CHANNEL_VALUE;
   const action = isDirect ? "direct" : "proxy";
   const targetId = isDirect ? null : channelVal || null;
-  const groupVal = els.groupSelect.value;
+  let groupVal = els.groupSelect.value;
 
   const seen = new Set();
   const rules = [];
-  for (const host of state.selectedFailures) {
+  const cleanedHosts = [];
+  for (const host of hosts) {
     const clean = normalizeHost(host);
     if (!clean) continue;
+    cleanedHosts.push(clean);
     const rule = isIPv4(clean)
       ? { pattern: `${clean}/32`, rule_type: "ip_cidr", action, target_id: targetId }
       : { pattern: extractApexDomain(clean), rule_type: "domain_suffix", action, target_id: targetId };
@@ -532,6 +785,13 @@ async function handleBatchAddFailures() {
   }
   if (rules.length === 0) return;
 
+  if (preferSmartGroup && !state.userTouchedGroup && cleanedHosts.length === 1) {
+    const matched = await querySmartGroup(cleanedHosts[0]);
+    if (matched?.group_id && state.groups.some((g) => g.id === matched.group_id)) {
+      groupVal = matched.group_id;
+    }
+  }
+
   const payload = { target_id: targetId, rules };
   if (groupVal === NEW_GROUP_VALUE) {
     payload.new_group_name = els.newGroupInput.value.trim() || "浏览器分组";
@@ -540,6 +800,7 @@ async function handleBatchAddFailures() {
   }
 
   state.submitting = true;
+  hideResultBanner();
   updateSaveBtnState();
   try {
     const base = `http://127.0.0.1:${state.bridgePort}`;
@@ -553,21 +814,38 @@ async function handleBatchAddFailures() {
       5000
     );
     if (!res.ok || !res.data?.ok) {
-      showResultBanner("error", res.data?.error || "批量写入失败", false);
+      showResultBanner("error", res.data?.error || "写入规则失败", false);
       return;
     }
-    showResultBanner(
-      "ok",
-      `已批量写入 ${res.data.added} 条，跳过重复 ${res.data.skipped_duplicates} 条（${res.data.group_name}）`,
-      true
-    );
+    await clearAddedHostsFromTab(cleanedHosts);
+    const msg =
+      rules.length === 1
+        ? `已添加 ${rules[0].rule_type === "domain_suffix" ? `*.${rules[0].pattern}` : rules[0].pattern} 到「${res.data.group_name}」`
+        : `已批量写入 ${res.data.added} 条，跳过重复 ${res.data.skipped_duplicates} 条（${res.data.group_name}）`;
+    showResultBanner("ok", msg, !state.autoReloadTab);
     await refreshBrowserState();
+    maybeAutoReloadTab();
   } catch {
     showResultBanner("error", "连接本地客户端失败", false);
   } finally {
     state.submitting = false;
     updateSaveBtnState();
   }
+}
+
+async function handleBatchAddFailures() {
+  const unmatchedHosts = state.failures
+    .filter((item) => {
+      const m = findMatchingBrowserRule(item.host, item.sampleUrl);
+      return !m || m.isDirect;
+    })
+    .map((item) => item.host);
+
+  const targets =
+    state.selectedFailures.size > 0
+      ? Array.from(state.selectedFailures)
+      : unmatchedHosts;
+  await quickAddHosts(targets, { preferSmartGroup: false });
 }
 
 async function handleToggleRuleEnabled(groupId, ruleId, enabled) {
@@ -608,7 +886,18 @@ function renderFailureList() {
   els.failureCountBadge.textContent = String(count);
   els.failureCountBadge.classList.toggle("has-items", count > 0);
   els.clearBtn.classList.toggle("hidden", count === 0);
-  els.batchAddFailuresBtn.classList.toggle("hidden", state.selectedFailures.size === 0 || !state.connected);
+
+  const unmatchedCount = state.failures.filter((item) => {
+    const m = findMatchingBrowserRule(item.host, item.sampleUrl);
+    return !m || m.isDirect;
+  }).length;
+  const batchTargetCount =
+    state.selectedFailures.size > 0 ? state.selectedFailures.size : unmatchedCount;
+  els.batchAddFailuresBtn.classList.toggle("hidden", batchTargetCount === 0 || !state.connected);
+  els.batchAddFailuresBtn.textContent =
+    state.selectedFailures.size > 0
+      ? `一键添加 (${state.selectedFailures.size})`
+      : `一键添加全部 (${unmatchedCount})`;
 
   els.failureList.innerHTML = "";
   if (count === 0) {
@@ -621,6 +910,9 @@ function renderFailureList() {
   els.emptyState.classList.add("hidden");
 
   for (const item of state.failures) {
+    const match = state.connected ? findMatchingBrowserRule(item.host, item.sampleUrl) : null;
+    const isCoveredProxy = Boolean(match && !match.isDirect);
+
     const row = document.createElement("div");
     row.className = `failure-item${state.selectedFailures.has(item.host) ? " is-selected" : ""}`;
 
@@ -632,10 +924,7 @@ function renderFailureList() {
       if (cb.checked) state.selectedFailures.add(item.host);
       else state.selectedFailures.delete(item.host);
       row.classList.toggle("is-selected", cb.checked);
-      els.batchAddFailuresBtn.classList.toggle(
-        "hidden",
-        state.selectedFailures.size === 0 || !state.connected
-      );
+      renderFailureList();
     });
 
     const hostSpan = document.createElement("span");
@@ -643,23 +932,63 @@ function renderFailureList() {
     hostSpan.textContent = item.host;
     hostSpan.title = item.sampleUrl || item.host;
 
+    row.appendChild(cb);
+    if (item.isMainFrame) {
+      const mfTag = document.createElement("span");
+      mfTag.className = "main-frame-tag";
+      mfTag.textContent = "主页面";
+      row.appendChild(mfTag);
+    }
+    row.appendChild(hostSpan);
+
+    const meta = document.createElement("div");
+    meta.className = "failure-meta";
+
     const errTag = document.createElement("span");
-    errTag.className = "error-tag";
-    errTag.textContent = formatErrorLabel(item.error);
+    errTag.className = `error-tag${item.error === "TIMEOUT_HANG" ? " tag-timeout" : ""}`;
+    errTag.textContent =
+      item.count > 1 ? `${formatErrorLabel(item.error)} ×${item.count}` : formatErrorLabel(item.error);
+    meta.appendChild(errTag);
+
+    if (isCoveredProxy) {
+      const covTag = document.createElement("span");
+      covTag.className = "error-tag tag-covered";
+      covTag.textContent = "已配规则";
+      covTag.title = `已命中规则 → ${match.targetName}`;
+      meta.appendChild(covTag);
+    }
+
+    row.appendChild(meta);
+
+    const actions = document.createElement("div");
+    actions.className = "failure-actions";
+
+    if (!isCoveredProxy) {
+      const quickBtn = document.createElement("button");
+      quickBtn.type = "button";
+      quickBtn.className = "failure-quick-add-btn";
+      quickBtn.textContent = "一键添加";
+      quickBtn.disabled = !state.connected || state.submitting;
+      quickBtn.title = `直接将 *.${extractApexDomain(item.host)} 添加到当前通道`;
+      quickBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        void quickAddHosts([item.host], { preferSmartGroup: true });
+      });
+      actions.appendChild(quickBtn);
+    }
 
     const pickBtn = document.createElement("button");
     pickBtn.type = "button";
     pickBtn.className = "failure-pick-btn";
-    pickBtn.textContent = "填入编辑";
-    pickBtn.addEventListener("click", () => {
+    pickBtn.textContent = "编辑";
+    pickBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
       enterCreateMode(item.host);
       els.condPatternInput.focus();
     });
+    actions.appendChild(pickBtn);
 
-    row.appendChild(cb);
-    row.appendChild(hostSpan);
-    row.appendChild(errTag);
-    row.appendChild(pickBtn);
+    row.appendChild(actions);
     els.failureList.appendChild(row);
   }
 }
@@ -790,7 +1119,6 @@ async function refreshBrowserState() {
     els.browserPortTag.textContent = `专属 :${state.browserProxyPort}`;
     els.browserPortTag.classList.remove("hidden");
 
-    // If proxy is currently enabled and port changed on client, sync chrome.proxy automatically
     if (state.proxyEnabled) {
       void chrome.runtime.sendMessage({
         type: "SET_PROXY_STATE",
@@ -798,9 +1126,12 @@ async function refreshBrowserState() {
         port: state.browserProxyPort,
       });
     }
+
     renderProxySwitch();
     renderChannelSelect();
     renderGroupSelect();
+    renderSiteStatusCard();
+    renderFailureList();
     if (state.activeTab === "rules") {
       renderRulesList();
     }
@@ -832,6 +1163,7 @@ async function connectClient() {
     els.browserPortTag.classList.add("hidden");
     renderChannelSelect();
     renderGroupSelect();
+    renderSiteStatusCard();
   }
 
   renderFailureList();
@@ -844,6 +1176,7 @@ async function loadActiveTabAndFailures() {
     const tab = tabs?.[0];
     if (!tab || typeof tab.id !== "number") return;
     state.currentTabId = tab.id;
+    state.currentTabUrl = tab.url || null;
 
     if (tab.url) {
       try {
@@ -865,9 +1198,8 @@ async function loadActiveTabAndFailures() {
     });
     const failures = Array.isArray(resp?.failures) ? resp.failures : [];
     state.failures = failures;
-    state.selectedFailures = new Set(failures.map((f) => f.host));
+    state.selectedFailures = new Set();
 
-    // Pre-fill SwitchyOmega condition editor with first failed host or current tab host
     const initialHost = failures[0]?.host || state.currentTabHost;
     if (initialHost && !els.condPatternInput.value.trim()) {
       enterCreateMode(initialHost);
@@ -876,12 +1208,20 @@ async function loadActiveTabAndFailures() {
     state.failures = [];
     state.selectedFailures = new Set();
   }
+  renderSiteStatusCard();
   renderFailureList();
 }
 
 function bindEvents() {
   els.proxyMasterToggle.addEventListener("change", () => {
     void toggleMasterProxy(els.proxyMasterToggle.checked);
+  });
+
+  els.autoReloadToggle.addEventListener("change", () => {
+    state.autoReloadTab = els.autoReloadToggle.checked;
+    void chrome.storage.local.set({
+      [STORAGE_KEYS.AUTO_RELOAD]: state.autoReloadTab,
+    });
   });
 
   els.tabEditorBtn.addEventListener("click", () => switchTab("editor"));
@@ -916,7 +1256,17 @@ function bindEvents() {
   els.toggleWildcardBtn.addEventListener("click", toggleWildcardMode);
   els.cancelEditBtn.addEventListener("click", () => enterCreateMode(state.currentTabHost));
 
+  els.condTypeSelect.addEventListener("change", () => {
+    renderDomainLevelChips();
+    updateSaveBtnState();
+  });
+
   els.condPatternInput.addEventListener("input", () => {
+    const normalized = normalizeHost(els.condPatternInput.value);
+    if (normalized && normalized.includes(".")) {
+      state.levelBaseHost = normalized;
+    }
+    renderDomainLevelChips();
     updateSaveBtnState();
     scheduleSmartMatch(els.condPatternInput.value);
   });
@@ -965,14 +1315,21 @@ function bindEvents() {
 async function init() {
   bindEvents();
   try {
-    const saved = await chrome.storage.local.get([STORAGE_KEYS.BRIDGE_PORT]);
+    const saved = await chrome.storage.local.get([
+      STORAGE_KEYS.BRIDGE_PORT,
+      STORAGE_KEYS.AUTO_RELOAD,
+    ]);
     if (Number.isInteger(saved[STORAGE_KEYS.BRIDGE_PORT])) {
       state.bridgePort = saved[STORAGE_KEYS.BRIDGE_PORT];
     }
+    if (typeof saved[STORAGE_KEYS.AUTO_RELOAD] === "boolean") {
+      state.autoReloadTab = saved[STORAGE_KEYS.AUTO_RELOAD];
+    }
   } catch {
-    // Use default
+    // Use defaults
   }
   els.portInput.value = String(state.bridgePort);
+  els.autoReloadToggle.checked = state.autoReloadTab;
 
   await loadProxyState();
   await loadActiveTabAndFailures();

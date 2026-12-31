@@ -28,6 +28,9 @@ import type {
   StrategyChannel,
   SubscriptionSummaryWithRaw,
   TrafficSample,
+  TransparentProxyStatus,
+  TunDnsConflictInfo,
+  TunElevationStatus,
   UnifiedNodeInfo,
 } from "../types/ipc";
 import { mockBackend } from "./mock";
@@ -404,6 +407,74 @@ export async function closeAllMihomoConnections(): Promise<void> {
 export async function getTrafficHistory(): Promise<TrafficSample[]> {
   if (!isTauriRuntime()) return mockBackend.getTrafficHistory();
   return invoke<TrafficSample[]>("get_traffic_history");
+}
+
+export async function getTunElevationStatus(): Promise<TunElevationStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      mode: "prompt_each_time",
+      persistent_installed: false,
+      tun_active: false,
+      helper_path: "/usr/local/libexec/meiroute-tun-helper.sh",
+      sudoers_path: "/etc/sudoers.d/meiroute-tun",
+      detail: "当前为临时授权模式（默认零提权，仅开启 TUN 时弹窗询问）",
+    };
+  }
+  return invoke<TunElevationStatus>("get_tun_elevation_status");
+}
+
+export async function installTunPersistentAuth(): Promise<TunElevationStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      mode: "persistent_once",
+      persistent_installed: true,
+      tun_active: false,
+      helper_path: "/usr/local/libexec/meiroute-tun-helper.sh",
+      sudoers_path: "/etc/sudoers.d/meiroute-tun",
+      detail: "已完成一次性授权，下次开启 TUN 无需输入密码",
+    };
+  }
+  return invoke<TunElevationStatus>("install_tun_persistent_auth");
+}
+
+export async function revokeTunPersistentAuth(): Promise<TunElevationStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      mode: "prompt_each_time",
+      persistent_installed: false,
+      tun_active: false,
+      helper_path: "/usr/local/libexec/meiroute-tun-helper.sh",
+      sudoers_path: "/etc/sudoers.d/meiroute-tun",
+      detail: "已撤销一次性授权，恢复为临时授权模式",
+    };
+  }
+  return invoke<TunElevationStatus>("revoke_tun_persistent_auth");
+}
+
+export async function getTransparentProxyStatus(): Promise<TransparentProxyStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      supported_os: true,
+      extension_bundled: false,
+      active: false,
+      bundle_id: "com.mei.route.transparent-proxy",
+      detail: "Mock 模式：未嵌入签名系统扩展",
+    };
+  }
+  return invoke<TransparentProxyStatus>("get_transparent_proxy_status");
+}
+
+export async function detectTunDnsConflict(): Promise<TunDnsConflictInfo> {
+  if (!isTauriRuntime()) {
+    return {
+      has_conflict: false,
+      detected_apps: [],
+      loopback_dns_detected: false,
+      reason: "Mock 模式：未检测到 DNS 冲突。",
+      recommended_action: "可正常保持 TUN DNS 劫持开启。",
+    };
+  }
+  return invoke<TunDnsConflictInfo>("detect_tun_dns_conflict");
 }
 
 // 7. Native Window & Tray Popover Controls

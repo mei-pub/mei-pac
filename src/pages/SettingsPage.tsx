@@ -39,7 +39,11 @@ import {
   type NetworkTakeoverMode,
   type PacImportStrategy,
   type ThemeMode,
+  type TransparentProxyStatus,
+  type TunElevationMode,
+  type TunElevationStatus,
 } from "../types/ipc";
+import * as api from "../api/tauri";
 import { Badge, ListenPolicyEditor, StatusDot, Switch } from "../components/UiPrimitives";
 import { PacImportModal } from "../components/PacImportModal";
 
@@ -126,6 +130,28 @@ export function SettingsPage({
   const [kernelBusy, setKernelBusy] = useState<"start" | "stop" | "restart" | "refresh" | null>(
     null,
   );
+  const [tunElevationStatus, setTunElevationStatus] = useState<TunElevationStatus | null>(null);
+  const [transparentProxyStatus, setTransparentProxyStatus] =
+    useState<TransparentProxyStatus | null>(null);
+  const [tunAuthBusy, setTunAuthBusy] = useState(false);
+
+  const refreshTunStatuses = async () => {
+    if (!hasEmbeddedCore) return;
+    try {
+      const [tunSt, tpSt] = await Promise.all([
+        api.getTunElevationStatus(),
+        api.getTransparentProxyStatus(),
+      ]);
+      setTunElevationStatus(tunSt);
+      setTransparentProxyStatus(tpSt);
+    } catch {
+      // Ignore in Lite / non-core mode
+    }
+  };
+
+  useEffect(() => {
+    void refreshTunStatuses();
+  }, [hasEmbeddedCore, snapshot.sysproxy_status]);
 
   useEffect(() => {
     setDraft(snapshot.state.settings);
@@ -147,6 +173,34 @@ export function SettingsPage({
       await onSaveSettings(next);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleInstallTunPersistentAuth = async () => {
+    setTunAuthBusy(true);
+    try {
+      const st = await api.installTunPersistentAuth();
+      setTunElevationStatus(st);
+      setDraft((prev) => ({ ...prev, tun_elevation_mode: "persistent_once" }));
+      onNotify("success", "已完成一次性 TUN 授权，后续开启免密");
+    } catch (err) {
+      onNotify("error", err instanceof Error ? err.message : String(err));
+    } finally {
+      setTunAuthBusy(false);
+    }
+  };
+
+  const handleRevokeTunPersistentAuth = async () => {
+    setTunAuthBusy(true);
+    try {
+      const st = await api.revokeTunPersistentAuth();
+      setTunElevationStatus(st);
+      setDraft((prev) => ({ ...prev, tun_elevation_mode: "prompt_each_time" }));
+      onNotify("success", "已撤销一次性授权并恢复为临时授权模式");
+    } catch (err) {
+      onNotify("error", err instanceof Error ? err.message : String(err));
+    } finally {
+      setTunAuthBusy(false);
     }
   };
 
@@ -473,9 +527,25 @@ export function SettingsPage({
                   {
                     id: "system_proxy" as NetworkTakeoverMode,
                     title: "系统代理直连（HTTP/SOCKS）",
-                    desc: "将系统 HTTP / HTTPS / SOCKS 代理直接指向本地代理端口，由路由内核与绕过列表分流。",
+                    desc: "将系统代理指向本地端口，由路由内核按白名单分流（未命中走直连），覆盖不认 PAC 的桌面端。",
                     icon: Globe,
                   },
+                  ...(hasEmbeddedCore
+                    ? [
+                        {
+                          id: "tun" as NetworkTakeoverMode,
+                          title: "透明接管模式（TUN · 不占系统代理）",
+                          desc: "不占用系统代理，按需提权通过虚拟网卡透明接管全机流量，支持按进程名 (PROCESS-NAME) 与白名单分流。",
+                          icon: Shield,
+                        },
+                        {
+                          id: "transparent_proxy" as NetworkTakeoverMode,
+                          title: "macOS 透明代理扩展（Proxifier 风格）",
+                          desc: "仅 macOS：通过 Network Extension 无虚拟网卡、不占系统代理透明接管（需签名嵌入系统扩展）。",
+                          icon: Lock,
+                        },
+                      ]
+                    : []),
                 ] as const
               ).map((item) => {
                 const Icon = item.icon;
@@ -508,6 +578,24 @@ export function SettingsPage({
                 );
               })}
             </div>
+
+            {hasEmbeddedCore &&
+              draft.network_takeover_mode === "transparent_proxy" &&
+              transparentProxyStatus && (
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3.5 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      macOS 透明代理扩展状态（{transparentProxyStatus.bundle_id}）
+                    </span>
+                    <Badge tone={transparentProxyStatus.extension_bundled ? "success" : "warning"}>
+                      {transparentProxyStatus.extension_bundled ? "已签名嵌入" : "待签名嵌入"}
+                    </Badge>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                    {transparentProxyStatus.detail}
+                  </p>
+                </div>
+              )}
 
             {/* Auto-adapt to network changes */}
             <div className="flex items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3.5">
@@ -630,13 +718,96 @@ export function SettingsPage({
                 </div>
               </div>
 
+              <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-[var(--text-primary)]">
+                      TUN 提权授权方式（未开启时不提权，可随时切换）
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                      {tunElevationStatus?.detail ??
+                        "选择「临时授权」每次开启时弹窗询问；选择「一次性授权」首次授权后开关免密。"}
+                    </p>
+                  </div>
+                  <Badge tone={tunElevationStatus?.persistent_installed ? "success" : "muted"}>
+                    {tunElevationStatus?.persistent_installed ? "一次性授权已就绪" : "无持久化提权"}
+                  </Badge>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {(
+                    [
+                      {
+                        id: "prompt_each_time" as TunElevationMode,
+                        title: "临时授权（每次询问 · 默认）",
+                        desc: "仅在开启 TUN 时弹出一次系统管理员授权，不写入任何系统文件；关闭或退出自动回收。",
+                      },
+                      {
+                        id: "persistent_once" as TunElevationMode,
+                        title: "一次性授权（免密复用）",
+                        desc: "首次授权安装受控只读脚本，后续开关 TUN 全程免密，随时可一键撤销清理。",
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const selected = (draft.tun_elevation_mode ?? "prompt_each_time") === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          const next = { ...draft, tun_elevation_mode: opt.id };
+                          setDraft(next);
+                          void commitSettings(next).then(() => refreshTunStatuses());
+                        }}
+                        className={`flex cursor-pointer flex-col items-start rounded-lg border p-2.5 text-left transition-colors ${
+                          selected
+                            ? "border-[var(--primary)] bg-[var(--primary-soft)]/50"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
+                        }`}
+                      >
+                        <span className="font-semibold text-[var(--text-primary)]">{opt.title}</span>
+                        <span className="mt-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                          {opt.desc}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {!tunElevationStatus?.persistent_installed &&
+                    (draft.tun_elevation_mode ?? "prompt_each_time") === "persistent_once" && (
+                      <button
+                        type="button"
+                        disabled={tunAuthBusy}
+                        onClick={() => void handleInstallTunPersistentAuth()}
+                        className="btn-primary flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+                      >
+                        <Lock className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        <span>{tunAuthBusy ? "授权中..." : "立即授予一次性权限"}</span>
+                      </button>
+                    )}
+                  {tunElevationStatus?.persistent_installed && (
+                    <button
+                      type="button"
+                      disabled={tunAuthBusy}
+                      onClick={() => void handleRevokeTunPersistentAuth()}
+                      className="btn-secondary flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--danger)]"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      <span>{tunAuthBusy ? "撤销中..." : "撤销一次性授权"}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <div className="flex items-start gap-2 rounded-lg border border-[var(--warning)]/30 bg-[var(--warning-soft)] px-3 py-2 text-[11px] text-[var(--text-primary)]">
                 <AlertTriangle
                   className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--warning)]"
                   strokeWidth={1.75}
                 />
                 <span className="leading-relaxed">
-                  权限说明：开启 TUN 模式需要操作系统管理员 / root 权限以创建虚拟网卡与系统路由表；如无全局接管终端流量需求，推荐保持关闭并使用默认的零提权 PAC 智能连接模式。
+                  防断网守护：在上方将接管方式切换为「透明接管模式 (TUN)」并点击首页/托盘开启后才会按需提权；关闭开关或退出应用时自动清理虚拟网卡与路由表，无需二次输密码。
                 </span>
               </div>
 

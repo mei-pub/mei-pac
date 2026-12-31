@@ -45,6 +45,8 @@ pub struct PersistedState {
     #[serde(default)]
     pub proxy_mode: ProxyMode,
     #[serde(default)]
+    pub sysproxy_enabled: bool,
+    #[serde(default)]
     pub settings: AppSettings,
     #[serde(default)]
     pub preset_overlay: PresetOverlay,
@@ -63,6 +65,7 @@ impl Default for PersistedState {
         Self {
             schema_version: default_schema_version(),
             proxy_mode: ProxyMode::Whitelist,
+            sysproxy_enabled: false,
             settings: AppSettings::default(),
             preset_overlay: PresetOverlay::default(),
             custom_groups: Vec::new(),
@@ -88,6 +91,7 @@ impl Default for PersistedState {
                     },
                     subscription_ids: Vec::new(),
                     keyword_filter: None,
+                    excluded_nodes: Vec::new(),
                 },
                 StrategyChannel {
                     id: "ch_browser_default".to_string(),
@@ -100,6 +104,7 @@ impl Default for PersistedState {
                     },
                     subscription_ids: Vec::new(),
                     keyword_filter: None,
+                    excluded_nodes: Vec::new(),
                 },
             ],
         }
@@ -122,6 +127,7 @@ mod tests {
         }"#;
         let mut parsed: PersistedState =
             serde_json::from_str(legacy_json).expect("legacy state.json should deserialize");
+        assert!(!parsed.sysproxy_enabled);
         assert_eq!(parsed.settings.browser_proxy_port, 17895);
         assert_eq!(
             parsed.settings.browser_proxy_listen_policy,

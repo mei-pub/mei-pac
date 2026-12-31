@@ -416,6 +416,34 @@ pub async fn clone_main_channels_to_browser(
 }
 
 #[tauri::command]
+pub fn get_tun_elevation_status(
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::core_mihomo::TunElevationStatus, String> {
+    Ok(state.tun_elevation_status())
+}
+
+#[tauri::command]
+pub fn install_tun_persistent_auth(
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::core_mihomo::TunElevationStatus, String> {
+    state.install_tun_persistent_auth()
+}
+
+#[tauri::command]
+pub fn revoke_tun_persistent_auth(
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::core_mihomo::TunElevationStatus, String> {
+    state.revoke_tun_persistent_auth()
+}
+
+#[tauri::command]
+pub fn get_transparent_proxy_status(
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::core_mihomo::TransparentProxyStatus, String> {
+    Ok(state.transparent_proxy_status())
+}
+
+#[tauri::command]
 pub async fn get_channel_statuses(
     state: State<'_, Arc<AppState>>,
 ) -> Result<HashMap<String, ChannelRuntimeStatus>, String> {
@@ -921,4 +949,9 @@ pub async fn close_all_mihomo_connections(state: State<'_, Arc<AppState>>) -> Re
 #[tauri::command]
 pub fn get_traffic_history(state: State<'_, Arc<AppState>>) -> Result<Vec<TrafficSample>, String> {
     Ok(state.traffic_history())
+}
+
+#[tauri::command]
+pub fn detect_tun_dns_conflict() -> Result<crate::core_mihomo::TunDnsConflictInfo, String> {
+    Ok(crate::core_mihomo::detect_tun_dns_conflict())
 }

@@ -203,6 +203,7 @@ mod tests {
             },
             subscription_ids: vec!["sub_1".to_string()],
             keyword_filter: Some("US".to_string()),
+            excluded_nodes: Vec::new(),
         });
 
         let exported = export_bundle(&state).expect("export_bundle should succeed");
